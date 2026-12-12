@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "invram-run"
+version = "0.1.0"
+description = "Free local single-GPU .g8d inference runner (Gauss8D MoE, Native 4-bit 1M Tiered K4V4 KV, OpenAI + Anthropic SSE)"
+readme = "README.md"
+license = {text = "FSL-1.1-Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.2.0",
+    "numpy>=1.24.0",
+    "cryptography>=41.0.0",
+    "transformers>=5.26.0",
+]
+
+[project.scripts]
+invram-run = "invram_run.cli:cli_main"
+
+[tool.setuptools.packages.find]
+include = ["invram_run*"]
+
+[tool.setuptools.package-data]
+invram_run = ["*.so", "**/*.so", "**/*.ecubin", "**/*.json"]

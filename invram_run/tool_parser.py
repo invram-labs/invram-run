@@ -1,0 +1,754 @@
+# Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
+# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+"""Qwen3/Qwen4 Tool-Call & `<think>` Parser + Chat Prompt Formatter for OpenAI & Anthropic Endpoints.
+
+Zero external dependencies. Ships as readable top-level Python source (Hybrid Option A):
+  - Formats OpenAI-normalized `messages` (including list content blocks, `tool_calls`, `role="tool"`)
+    plus `tools` and `tool_choice` into Qwen3/Qwen4 ChatML prompts (using `tokenizer.apply_chat_template`
+    when available, with a deterministic Qwen ChatML fallback).
+  - Parses both JSON (`<tool_call>{"name": ..., "arguments": ...}</tool_call>`) and Qwen3.5/Qwen4 XML
+    (`<tool_call><function=NAME><parameter=K>V</parameter></function></tool_call>`) tool calls plus
+    `<think>...</think>` blocks cleanly for BOTH streaming SSE and non-streaming JSON responses.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+
+_OPEN_THINK = "<think>"
+_CLOSE_THINK = "</think>"
+_OPEN_TOOL = "<tool_call>"
+_CLOSE_TOOL = "</tool_call>"
+
+_XML_FUNC_RE = re.compile(r"<function\s*=\s*([^>\s]+)\s*>(.*?)</function>", re.DOTALL | re.IGNORECASE)
+_XML_PARAM_RE = re.compile(r"<parameter\s*=\s*([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL | re.IGNORECASE)
+
+_QWEN_TOOLS_HEADER = (
+    "\n\n# Tools\n\n"
+    "You may call one or more functions to assist with the user query.\n\n"
+    "You are provided with function signatures within <tools></tools> XML tags:\n"
+    "<tools>\n{tools_json}\n</tools>\n\n"
+    "For each function call, return a json object with function name and arguments within "
+    "<tool_call></tool_call> XML tags:\n"
+    "<tool_call>\n"
+    '{"name": <function-name>, "arguments": <args-json-object>}\n'
+    "</tool_call>"
+)
+
+
+def flatten_message_content(content: Any) -> str:
+    """Flatten OpenAI/Anthropic string or list-of-blocks message content to plain text."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for blk in content:
+            if isinstance(blk, str):
+                parts.append(blk)
+            elif isinstance(blk, dict):
+                btype = blk.get("type")
+                if btype == "text":
+                    t_val = blk.get("text", "")
+                    if t_val:
+                        parts.append(str(t_val))
+                elif btype == "tool_result":
+                    parts.append(flatten_message_content(blk.get("content", "")))
+                elif btype in ("thinking", "redacted_thinking"):
+                    continue
+                elif btype in ("image", "image_url"):
+                    parts.append("[image]")
+        return "\n".join(p for p in parts if p)
+    return str(content)
+
+
+def _normalize_tool_call_obj(tc: Dict[str, Any]) -> Tuple[str, Dict[str, Any], str]:
+    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+    name = str(fn.get("name") or tc.get("name") or "")
+    raw_args = fn.get("arguments") if "arguments" in fn else tc.get("arguments", tc.get("input", {}))
+    if isinstance(raw_args, dict):
+        args_dict = raw_args
+        args_str = json.dumps(raw_args, ensure_ascii=False)
+    elif isinstance(raw_args, str):
+        s = raw_args.strip()
+        if not s:
+            args_dict, args_str = {}, "{}"
+        else:
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    args_dict = parsed
+                    args_str = json.dumps(parsed, ensure_ascii=False)
+                else:
+                    args_dict = {"value": parsed}
+                    args_str = json.dumps(args_dict, ensure_ascii=False)
+            except Exception:
+                args_dict = {"raw": s}
+                args_str = json.dumps(args_dict, ensure_ascii=False)
+    else:
+        args_dict, args_str = {}, "{}"
+    return name, args_dict, args_str
+
+
+def normalize_openai_messages(messages: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Normalize OpenAI/Cursor/Codex messages (flattening list blocks and normalizing tool_calls)."""
+    out: List[Dict[str, Any]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role", "user"))
+        content = flatten_message_content(m.get("content"))
+        nm: Dict[str, Any] = {"role": role, "content": content}
+        if role == "assistant" and isinstance(m.get("tool_calls"), list) and m["tool_calls"]:
+            norm_tcs = []
+            for tc in m["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                name, args_dict, _ = _normalize_tool_call_obj(tc)
+                if not name:
+                    continue
+                norm_tcs.append(
+                    {
+                        "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
+                        "type": "function",
+                        "function": {"name": name, "arguments": args_dict},
+                    }
+                )
+            if norm_tcs:
+                nm["tool_calls"] = norm_tcs
+        if role == "tool":
+            if m.get("tool_call_id"):
+                nm["tool_call_id"] = str(m["tool_call_id"])
+            if m.get("name"):
+                nm["name"] = str(m["name"])
+        out.append(nm)
+    return out
+
+
+def _tool_choice_instruction(tool_choice: Any) -> str:
+    if tool_choice is None or tool_choice == "auto":
+        return ""
+    if tool_choice == "none":
+        return "\nDo not call any functions; reply directly with text."
+    if tool_choice == "required":
+        return "\nYou MUST call at least one of the provided tools in your response using <tool_call>...</tool_call>."
+    if isinstance(tool_choice, dict):
+        fn = tool_choice.get("function") if isinstance(tool_choice.get("function"), dict) else {}
+        fname = fn.get("name") or tool_choice.get("name")
+        if fname:
+            return f"\nYou MUST call the `{fname}` tool in your response using <tool_call>...</tool_call>."
+    return ""
+
+
+def resolve_enable_thinking(req: Optional[Dict[str, Any]], *, default: bool = True) -> bool:
+    """Resolve Qwen3/Qwen4 thinking toggle from OpenAI / vLLM / Anthropic request fields."""
+    if not isinstance(req, dict):
+        return bool(default)
+    ctk = req.get("chat_template_kwargs")
+    if isinstance(ctk, dict) and "enable_thinking" in ctk and ctk["enable_thinking"] is not None:
+        return bool(ctk["enable_thinking"])
+    if "enable_thinking" in req and req["enable_thinking"] is not None:
+        return bool(req["enable_thinking"])
+    re_val = req.get("reasoning_effort")
+    if re_val is not None:
+        if str(re_val).strip().lower() in ("none", "minimal", "0", "false", "off"):
+            return False
+        return True
+    th = req.get("thinking")
+    if isinstance(th, dict) and str(th.get("type", "")).strip().lower() == "disabled":
+        return False
+    return bool(default)
+
+
+def format_qwen_chat_prompt(
+    messages: Sequence[Dict[str, Any]],
+    *,
+    tools: Optional[Sequence[Dict[str, Any]]] = None,
+    tool_choice: Any = None,
+    tokenizer: Any = None,
+    enable_thinking: bool = True,
+) -> str:
+    """Render OpenAI-normalized messages + tools + tool_choice into a Qwen3/Qwen4 ChatML prompt."""
+    norm_msgs = normalize_openai_messages(messages)
+    active_tools = list(tools) if (isinstance(tools, (list, tuple)) and tools and tool_choice != "none") else None
+    tc_note = _tool_choice_instruction(tool_choice)
+    no_think_suffix = "<think>\n\n</think>\n"
+
+    # Prefer the model's native tokenizer chat template when present and compatible
+    if tokenizer is not None and getattr(tokenizer, "chat_template", None):
+        try:
+            tmpl_msgs = [dict(m) for m in norm_msgs]
+            if tc_note:
+                if tmpl_msgs and tmpl_msgs[0].get("role") == "system":
+                    tmpl_msgs[0]["content"] = (tmpl_msgs[0].get("content") or "") + tc_note
+                else:
+                    tmpl_msgs.insert(0, {"role": "system", "content": tc_note.strip()})
+            kw: Dict[str, Any] = {"tokenize": False, "add_generation_prompt": True}
+            if active_tools:
+                kw["tools"] = active_tools
+            try:
+                rendered = tokenizer.apply_chat_template(tmpl_msgs, enable_thinking=bool(enable_thinking), **kw)
+            except TypeError:
+                rendered = tokenizer.apply_chat_template(tmpl_msgs, **kw)
+            if isinstance(rendered, str) and rendered:
+                if (not enable_thinking) and rendered.endswith("<|im_start|>assistant\n"):
+                    rendered += no_think_suffix
+                return rendered
+        except Exception:
+            pass
+
+    # Deterministic Qwen3/Qwen4 ChatML fallback (handles tools, tool_calls, and tool_response natively)
+    parts: List[str] = []
+    sys_content = ""
+    start_idx = 0
+    if norm_msgs and norm_msgs[0]["role"] == "system":
+        sys_content = norm_msgs[0]["content"]
+        start_idx = 1
+
+    if active_tools:
+        tools_json = "\n".join(json.dumps(t, ensure_ascii=False) for t in active_tools)
+        sys_content = (sys_content or "You are a helpful assistant.") + _QWEN_TOOLS_HEADER.replace("{tools_json}", tools_json)
+    if tc_note:
+        sys_content = (sys_content or "You are a helpful assistant.") + tc_note
+    if sys_content:
+        parts.append(f"<|im_start|>system\n{sys_content}<|im_end|>\n")
+
+    i = start_idx
+    n = len(norm_msgs)
+    while i < n:
+        m = norm_msgs[i]
+        role = m["role"]
+        if role == "tool":
+            # Group consecutive `role="tool"` turns into one Qwen user `<tool_response>` turn
+            tr_blocks: List[str] = []
+            while i < n and norm_msgs[i]["role"] == "tool":
+                tr_blocks.append(f"<tool_response>\n{norm_msgs[i]['content']}\n</tool_response>")
+                i += 1
+            parts.append(f"<|im_start|>user\n" + "\n".join(tr_blocks) + "<|im_end|>\n")
+            continue
+
+        if role == "assistant" and m.get("tool_calls"):
+            body_parts: List[str] = []
+            if m["content"]:
+                body_parts.append(m["content"])
+            for tc in m["tool_calls"]:
+                name, args_dict, _ = _normalize_tool_call_obj(tc)
+                payload = json.dumps({"name": name, "arguments": args_dict}, ensure_ascii=False)
+                body_parts.append(f"<tool_call>\n{payload}\n</tool_call>")
+            parts.append(f"<|im_start|>assistant\n" + "\n".join(body_parts) + "<|im_end|>\n")
+            i += 1
+            continue
+
+        parts.append(f"<|im_start|>{role}\n{m['content']}<|im_end|>\n")
+        i += 1
+
+    parts.append("<|im_start|>assistant\n" + (no_think_suffix if not enable_thinking else ""))
+    return "".join(parts)
+
+
+def parse_single_tool_call_body(body: str) -> Optional[Dict[str, Any]]:
+    """Parse inner text of `<tool_call>...</tool_call>` (JSON or Qwen XML `<function=...>`) into `{name, arguments, arguments_json}`."""
+    s = body.strip()
+    if not s:
+        return None
+
+    # Format A: JSON object `{"name": "...", "arguments": {...}}`
+    if s.startswith("{") or '"name"' in s:
+        cand = s
+        if not cand.startswith("{"):
+            i0, i1 = cand.find("{"), cand.rfind("}")
+            if 0 <= i0 < i1:
+                cand = cand[i0 : i1 + 1]
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict) and obj.get("name"):
+                name = str(obj["name"]).strip()
+                raw_args = obj.get("arguments", obj.get("parameters", {}))
+                if isinstance(raw_args, str):
+                    try:
+                        parsed_a = json.loads(raw_args)
+                        args_dict = parsed_a if isinstance(parsed_a, dict) else {"raw": raw_args}
+                    except Exception:
+                        args_dict = {"raw": raw_args}
+                elif isinstance(raw_args, dict):
+                    args_dict = raw_args
+                else:
+                    args_dict = {}
+                return {
+                    "name": name,
+                    "arguments": args_dict,
+                    "arguments_json": json.dumps(args_dict, ensure_ascii=False),
+                }
+        except Exception:
+            pass
+
+    # Format B: Qwen3.5/Qwen4 XML `<function=NAME><parameter=K>V</parameter></function>`
+    m_fn = _XML_FUNC_RE.search(s)
+    if m_fn is not None:
+        name = m_fn.group(1).strip().strip("\"'")
+        inner = m_fn.group(2)
+        args_dict: Dict[str, Any] = {}
+        for pm in _XML_PARAM_RE.finditer(inner):
+            pk = pm.group(1).strip().strip("\"'")
+            pv_raw = pm.group(2)
+            # Trim single leading/trailing newline that Qwen XML templates emit around parameter values
+            if pv_raw.startswith("\n"):
+                pv_raw = pv_raw[1:]
+            if pv_raw.endswith("\n"):
+                pv_raw = pv_raw[:-1]
+            pv_strip = pv_raw.strip()
+            if pv_strip in ("true", "false", "null") or (
+                pv_strip and (pv_strip[0] in "[{0123456789-" and pv_strip[-1] in "]}0123456789")
+            ):
+                try:
+                    args_dict[pk] = json.loads(pv_strip)
+                    continue
+                except Exception:
+                    pass
+            args_dict[pk] = pv_raw
+        if name:
+            return {
+                "name": name,
+                "arguments": args_dict,
+                "arguments_json": json.dumps(args_dict, ensure_ascii=False),
+            }
+
+    return None
+
+
+def _partial_tag_suffix_len(buf: str, tags: Tuple[str, ...]) -> int:
+    """Return length of longest suffix of `buf` that is a strict prefix of any tag in `tags`."""
+    best = 0
+    for tag in tags:
+        max_k = min(len(buf), len(tag) - 1)
+        for k in range(max_k, best, -1):
+            if buf.endswith(tag[:k]):
+                best = k
+                break
+    return best
+
+
+class IncrementalToolThinkParser:
+    """Low-latency streaming state machine splitting `<think>...</think>` and (optionally) `<tool_call>...</tool_call>`."""
+
+    def __init__(self, stop_sequences: Optional[Sequence[str]] = None, *, parse_tools: bool = True):
+        self._state = "TEXT"  # "TEXT" | "THINK" | "TOOL"
+        self._buf = ""
+        self._tool_buf = ""
+        self._parse_tools = bool(parse_tools)
+        self._stops = [str(s) for s in (stop_sequences or []) if s]
+        self._max_stop_len = max((len(s) for s in self._stops), default=0)
+        self.stopped = False
+
+    def feed(self, chunk: str) -> List[Tuple[str, Any]]:
+        if not chunk or self.stopped:
+            return []
+        self._buf += chunk
+        events: List[Tuple[str, Any]] = []
+
+        # Stop-sequence check across state buffer
+        if self._stops:
+            earliest_idx = -1
+            for s in self._stops:
+                idx = self._buf.find(s)
+                if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
+                    earliest_idx = idx
+            if earliest_idx != -1:
+                self._buf = self._buf[:earliest_idx]
+                self.stopped = True
+                events.extend(self._drain(final=True))
+                return events
+
+        events.extend(self._drain(final=False))
+        return events
+
+    def finish(self) -> List[Tuple[str, Any]]:
+        return self._drain(final=True)
+
+    def _drain(self, *, final: bool) -> List[Tuple[str, Any]]:
+        events: List[Tuple[str, Any]] = []
+        while self._buf:
+            if self._state == "TEXT":
+                i_think = self._buf.find(_OPEN_THINK)
+                i_tool = self._buf.find(_OPEN_TOOL) if self._parse_tools else -1
+                cands = [(i, kind) for i, kind in ((i_think, "THINK"), (i_tool, "TOOL")) if i != -1]
+                if cands:
+                    idx, kind = min(cands, key=lambda x: x[0])
+                    if idx > 0:
+                        events.append(("text_delta", self._buf[:idx]))
+                    tag_len = len(_OPEN_THINK) if kind == "THINK" else len(_OPEN_TOOL)
+                    self._buf = self._buf[idx + tag_len :]
+                    self._state = kind
+                    if kind == "TOOL":
+                        self._tool_buf = ""
+                    continue
+                if final:
+                    events.append(("text_delta", self._buf))
+                    self._buf = ""
+                    break
+                open_tags = (_OPEN_THINK, _OPEN_TOOL) if self._parse_tools else (_OPEN_THINK,)
+                hold = max(
+                    _partial_tag_suffix_len(self._buf, open_tags),
+                    _partial_tag_suffix_len(self._buf, tuple(self._stops)) if self._stops else 0,
+                )
+                emit_n = len(self._buf) - hold
+                if emit_n > 0:
+                    events.append(("text_delta", self._buf[:emit_n]))
+                    self._buf = self._buf[emit_n:]
+                break
+
+            if self._state == "THINK":
+                i_close = self._buf.find(_CLOSE_THINK)
+                if i_close != -1:
+                    if i_close > 0:
+                        events.append(("thinking_delta", self._buf[:i_close]))
+                    self._buf = self._buf[i_close + len(_CLOSE_THINK) :]
+                    self._state = "TEXT"
+                    continue
+                if final:
+                    events.append(("thinking_delta", self._buf))
+                    self._buf = ""
+                    break
+                hold = max(
+                    _partial_tag_suffix_len(self._buf, (_CLOSE_THINK,)),
+                    _partial_tag_suffix_len(self._buf, tuple(self._stops)) if self._stops else 0,
+                )
+                emit_n = len(self._buf) - hold
+                if emit_n > 0:
+                    events.append(("thinking_delta", self._buf[:emit_n]))
+                    self._buf = self._buf[emit_n:]
+                break
+
+            if self._state == "TOOL":
+                i_close = self._buf.find(_CLOSE_TOOL)
+                if i_close != -1:
+                    self._tool_buf += self._buf[:i_close]
+                    self._buf = self._buf[i_close + len(_CLOSE_TOOL) :]
+                    parsed = parse_single_tool_call_body(self._tool_buf)
+                    if parsed is not None:
+                        events.append(("tool_call", parsed))
+                    else:
+                        # Malformed `<tool_call>` degrades safely to visible text
+                        events.append(("text_delta", f"{_OPEN_TOOL}{self._tool_buf}{_CLOSE_TOOL}"))
+                    self._tool_buf = ""
+                    self._state = "TEXT"
+                    continue
+                if final:
+                    self._tool_buf += self._buf
+                    self._buf = ""
+                    parsed = parse_single_tool_call_body(self._tool_buf)
+                    if parsed is not None:
+                        events.append(("tool_call", parsed))
+                    elif self._tool_buf:
+                        events.append(("text_delta", f"{_OPEN_TOOL}{self._tool_buf}"))
+                    self._tool_buf = ""
+                    self._state = "TEXT"
+                    break
+                hold = _partial_tag_suffix_len(self._buf, (_CLOSE_TOOL,))
+                move_n = len(self._buf) - hold
+                if move_n > 0:
+                    self._tool_buf += self._buf[:move_n]
+                    self._buf = self._buf[move_n:]
+                break
+
+        return events
+
+
+def parse_assistant_output(
+    raw_text: str,
+    *,
+    stop_sequences: Optional[Sequence[str]] = None,
+    id_prefix: str = "call_",
+    parse_tools: bool = True,
+) -> Dict[str, Any]:
+    """Parse complete model output into `{thinking, text, tool_calls}` for non-streaming JSON responses."""
+    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    events = parser.feed(raw_text) + parser.finish()
+    think_parts: List[str] = []
+    text_parts: List[str] = []
+    tool_calls: List[Dict[str, Any]] = []
+    for ev_type, val in events:
+        if ev_type == "thinking_delta":
+            think_parts.append(val)
+        elif ev_type == "text_delta":
+            text_parts.append(val)
+        elif ev_type == "tool_call":
+            tc = dict(val)
+            tc["id"] = f"{id_prefix}{uuid.uuid4().hex[:12]}"
+            tool_calls.append(tc)
+    return {
+        "thinking": "".join(think_parts).strip(),
+        "text": "".join(text_parts).strip(),
+        "tool_calls": tool_calls,
+    }
+
+
+def stream_openai_sse(
+    chunks: Iterable[str],
+    model: str,
+    completion_id: Optional[str] = None,
+    stop_sequences: Optional[Sequence[str]] = None,
+    parse_tools: bool = True,
+    prompt_tokens: Optional[int] = None,
+    include_usage: bool = True,
+) -> Iterator[bytes]:
+    """Stream model text chunks as OpenAI `/v1/chat/completions` SSE with `reasoning_content` + optional `tool_calls`."""
+    cid = completion_id or f"chatcmpl-{uuid.uuid4().hex[:16]}"
+    created = int(time.time())
+    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    sent_role = False
+    sent_text = False
+    tc_idx = 0
+    c_toks = 0
+
+    def _emit_events(events: List[Tuple[str, Any]]) -> Iterator[bytes]:
+        nonlocal sent_role, sent_text, tc_idx
+        for ev_type, val in events:
+            if ev_type == "thinking_delta" and val:
+                delta: Dict[str, Any] = {"reasoning_content": val}
+                if not sent_role:
+                    delta["role"] = "assistant"
+                    sent_role = True
+                ev = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(ev)}\n\n".encode("utf-8")
+            elif ev_type == "text_delta" and val:
+                if not sent_text and not val.strip():
+                    continue
+                sent_text = True
+                delta = {"content": val}
+                if not sent_role:
+                    delta["role"] = "assistant"
+                    sent_role = True
+                ev = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(ev)}\n\n".encode("utf-8")
+            elif ev_type == "tool_call":
+                call_id = f"call_{uuid.uuid4().hex[:12]}"
+                delta_start: Dict[str, Any] = {
+                    "tool_calls": [
+                        {
+                            "index": tc_idx,
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": val["name"], "arguments": ""},
+                        }
+                    ]
+                }
+                if not sent_role:
+                    delta_start["role"] = "assistant"
+                    delta_start["content"] = None
+                    sent_role = True
+                ev1 = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": delta_start, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(ev1)}\n\n".encode("utf-8")
+                ev2 = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [
+                                    {"index": tc_idx, "function": {"arguments": val["arguments_json"]}}
+                                ]
+                            },
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                yield f"data: {json.dumps(ev2)}\n\n".encode("utf-8")
+                tc_idx += 1
+
+    for chunk in chunks:
+        if not chunk:
+            continue
+        c_toks += 1
+        yield from _emit_events(parser.feed(chunk))
+        if parser.stopped:
+            break
+    yield from _emit_events(parser.finish())
+
+    finish_reason = "tool_calls" if tc_idx > 0 else "stop"
+    end_ev = {
+        "id": cid,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+    }
+    yield f"data: {json.dumps(end_ev)}\n\n".encode("utf-8")
+    if include_usage and prompt_tokens is not None:
+        usage_ev = {
+            "id": cid,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": int(prompt_tokens),
+                "completion_tokens": int(c_toks),
+                "total_tokens": int(prompt_tokens) + int(c_toks),
+            },
+        }
+        yield f"data: {json.dumps(usage_ev)}\n\n".encode("utf-8")
+    yield b"data: [DONE]\n\n"
+
+
+def _fmt_anth_sse(event: str, payload: Dict[str, Any]) -> bytes:
+    return f"event: {event}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
+
+
+def stream_anthropic_sse(
+    chunks: Iterable[str],
+    model: str,
+    *,
+    input_tokens: int = 0,
+    cache_read_input_tokens: int = 0,
+    msg_id: Optional[str] = None,
+    stop_sequences: Optional[Sequence[str]] = None,
+    parse_tools: bool = True,
+) -> Iterator[bytes]:
+    """Stream model text chunks as Anthropic `/v1/messages` SSE (`thinking`, `text`, and optional `tool_use` blocks)."""
+    mid = msg_id or f"msg_{uuid.uuid4().hex[:16]}"
+    usage_init: Dict[str, Any] = {"input_tokens": int(input_tokens), "output_tokens": 0}
+    if cache_read_input_tokens > 0:
+        usage_init["cache_read_input_tokens"] = int(cache_read_input_tokens)
+
+    yield _fmt_anth_sse(
+        "message_start",
+        {
+            "type": "message_start",
+            "message": {
+                "id": mid,
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": usage_init,
+            },
+        },
+    )
+
+    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    open_block_type: Optional[str] = None  # None | "thinking" | "text"
+    block_idx = 0
+    out_toks = 0
+    tool_count = 0
+
+    def _close_open() -> Iterator[bytes]:
+        nonlocal open_block_type, block_idx
+        if open_block_type is not None:
+            yield _fmt_anth_sse("content_block_stop", {"type": "content_block_stop", "index": block_idx})
+            open_block_type = None
+            block_idx += 1
+
+    def _emit_events(events: List[Tuple[str, Any]]) -> Iterator[bytes]:
+        nonlocal open_block_type, block_idx, tool_count
+        for ev_type, val in events:
+            if ev_type == "thinking_delta" and val:
+                if open_block_type != "thinking":
+                    yield from _close_open()
+                    yield _fmt_anth_sse(
+                        "content_block_start",
+                        {"type": "content_block_start", "index": block_idx, "content_block": {"type": "thinking", "thinking": ""}},
+                    )
+                    open_block_type = "thinking"
+                yield _fmt_anth_sse(
+                    "content_block_delta",
+                    {"type": "content_block_delta", "index": block_idx, "delta": {"type": "thinking_delta", "thinking": val}},
+                )
+            elif ev_type == "text_delta" and val:
+                # Skip leading pure-whitespace fragments (e.g. newline between `</think>` and `<tool_call>`)
+                if open_block_type != "text" and not val.strip():
+                    continue
+                if open_block_type != "text":
+                    yield from _close_open()
+                    yield _fmt_anth_sse(
+                        "content_block_start",
+                        {"type": "content_block_start", "index": block_idx, "content_block": {"type": "text", "text": ""}},
+                    )
+                    open_block_type = "text"
+                yield _fmt_anth_sse(
+                    "content_block_delta",
+                    {"type": "content_block_delta", "index": block_idx, "delta": {"type": "text_delta", "text": val}},
+                )
+            elif ev_type == "tool_call":
+                yield from _close_open()
+                tid = f"toolu_{uuid.uuid4().hex[:12]}"
+                yield _fmt_anth_sse(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": block_idx,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": tid,
+                            "name": val["name"],
+                            "input": {},
+                        },
+                    },
+                )
+                yield _fmt_anth_sse(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": block_idx,
+                        "delta": {"type": "input_json_delta", "partial_json": val["arguments_json"]},
+                    },
+                )
+                yield _fmt_anth_sse("content_block_stop", {"type": "content_block_stop", "index": block_idx})
+                block_idx += 1
+                tool_count += 1
+
+    for chunk in chunks:
+        if not chunk:
+            continue
+        out_toks += 1
+        yield from _emit_events(parser.feed(chunk))
+        if parser.stopped:
+            break
+    yield from _emit_events(parser.finish())
+    yield from _close_open()
+
+    # Anthropic requires at least one content block on empty replies
+    if block_idx == 0:
+        yield _fmt_anth_sse(
+            "content_block_start",
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        )
+        yield _fmt_anth_sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+
+    stop_reason = "tool_use" if tool_count > 0 else "end_turn"
+    yield _fmt_anth_sse(
+        "message_delta",
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "usage": {"output_tokens": out_toks},
+        },
+    )
+    yield _fmt_anth_sse("message_stop", {"type": "message_stop"})

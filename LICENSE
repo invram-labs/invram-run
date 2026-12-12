@@ -1,0 +1,48 @@
+Functional Source License, Version 1.1, Apache 2.0 Future License
+
+Copyright (c) 2026 InVRAM Labs / Christopher J. H. Christensen
+
+Abbreviation: FSL-1.1-Apache-2.0
+
+Notice
+
+This software is provided under the Functional Source License, Version 1.1,
+Apache 2.0 Future License (FSL-1.1-Apache-2.0).
+
+Terms and Conditions
+
+1. Licensor Grant
+   Subject to your compliance with the terms and conditions of this License,
+   Licensor grants you a non-exclusive, worldwide, non-transferable,
+   non-sublicensable, royalty-free copyright and patent license to use,
+   execute, copy, and redistribute the Software solely for Permitted Purposes.
+
+2. Permitted Purposes
+   "Permitted Purpose" means any local, internal, personal, evaluation,
+   educational, research, or commercial use of the Software as a single-GPU
+   local inference runner (including serving OpenAI/Anthropic-compatible
+   endpoints on your own hardware), OTHER THAN a Competing Use.
+
+3. Competing Use
+   "Competing Use" means making the Software available to third parties as a
+   commercial hosted inference service, multi-tenant API, cloud platform, or
+   competing commercial quantization/runtime product that substitutes for
+   Licensor's commercial products (InVRAM Pro / InVRAM Enterprise), without
+   a separate commercial license from Licensor.
+   Commercial licensing inquiries: chris@cjworkspace.com
+
+4. No Reverse Engineering of Compiled Binaries
+   While this License is in effect prior to the Change Date, you may not
+   decompile, disassemble, or reverse engineer the compiled native extensions
+   (.so/.pyd) or encrypted GPU kernel archives (.ecubin) distributed in
+   binary wheels, except to the extent expressly permitted by applicable law.
+
+5. Change License (Apache 2.0 Future License)
+   Two (2) years from the date each version of the Software is first made
+   publicly available by Licensor (the "Change Date"), Licensor grants you a
+   license to that version under the Apache License, Version 2.0.
+
+6. Disclaimer of Warranty & Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED. IN NO EVENT SHALL LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+   OTHER LIABILITY ARISING FROM THE SOFTWARE.

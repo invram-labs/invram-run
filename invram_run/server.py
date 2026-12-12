@@ -1,0 +1,488 @@
+# Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
+# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+"""Single-GPU Local Inference HTTP Server: OpenAI `/v1/chat/completions` + Anthropic `/v1/messages` SSE + PrefixHashRing."""
+from __future__ import annotations
+
+import json
+import pathlib
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+from invram_run._engine.serving.prefix_ring import (  # type: ignore
+    PrefixHashRing,
+    normalize_messages_strip_think,
+)
+from invram_run._engine.serving.qwen4_loader import (  # type: ignore
+    NativeQwen4Drop1Runtime,
+    resolve_model_pack_paths,
+)
+from invram_run.tool_parser import (
+    flatten_message_content,
+    parse_assistant_output,
+    stream_anthropic_sse,
+    stream_openai_sse,
+)
+
+
+def _load_anthropic_shim():
+    from invram_run._engine.serving.anthropic_shim import (  # type: ignore
+        anthropic_to_openai_request,
+        openai_to_anthropic_response,
+        proxy_anthropic_messages,
+        stream_text_as_anthropic_sse,
+    )
+
+    return (
+        anthropic_to_openai_request,
+        openai_to_anthropic_response,
+        proxy_anthropic_messages,
+        stream_text_as_anthropic_sse,
+    )
+
+
+def _stream_text_as_openai_sse(
+    chunks: Iterable[str],
+    model: str,
+    completion_id: Optional[str] = None,
+    stop_sequences: Optional[List[str]] = None,
+    parse_tools: bool = True,
+    prompt_tokens: Optional[int] = None,
+    include_usage: bool = True,
+) -> Iterable[bytes]:
+    yield from stream_openai_sse(
+        chunks,
+        model=model,
+        completion_id=completion_id,
+        stop_sequences=stop_sequences,
+        parse_tools=parse_tools,
+        prompt_tokens=prompt_tokens,
+        include_usage=include_usage,
+    )
+
+
+def _extract_stop_sequences(req: Dict[str, Any]) -> Optional[List[str]]:
+    raw = req.get("stop") if "stop" in req else req.get("stop_sequences")
+    if isinstance(raw, str) and raw:
+        return [raw]
+    if isinstance(raw, list):
+        stops = [str(s) for s in raw if isinstance(s, str) and s]
+        return stops or None
+    return None
+
+
+def _build_openai_assistant_message(parsed: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    msg: Dict[str, Any] = {"role": "assistant"}
+    if parsed["thinking"]:
+        msg["reasoning_content"] = parsed["thinking"]
+    tcs = parsed["tool_calls"]
+    if tcs:
+        msg["content"] = parsed["text"] if parsed["text"] else None
+        msg["tool_calls"] = [
+            {
+                "id": tc["id"],
+                "type": "function",
+                "function": {"name": tc["name"], "arguments": tc["arguments_json"]},
+            }
+            for tc in tcs
+        ]
+        return msg, "tool_calls"
+    msg["content"] = parsed["text"]
+    return msg, "stop"
+
+
+def _simple_prompt_tokens(messages: List[Dict[str, Any]]) -> List[int]:
+    """Deterministic lightweight byte-level token proxy for PrefixHashRing when no external tokenizer is attached."""
+    parts: List[str] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role", ""))
+        txt = flatten_message_content(m.get("content"))
+        tcs = m.get("tool_calls")
+        if isinstance(tcs, list) and tcs:
+            txt = f"{txt}\n{json.dumps(tcs, sort_keys=True, ensure_ascii=False)}" if txt else json.dumps(tcs, sort_keys=True, ensure_ascii=False)
+        parts.append(f"{role}:{txt}")
+    return list("\n".join(parts).encode("utf-8"))
+
+
+class LocalInferenceState:
+    """Holds loaded `.g8d` metadata, `PrefixHashRing` session index, and text generator callback."""
+
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        model_name: str = "invram-g8d-local",
+        upstream_url: Optional[str] = None,
+        generate_fn: Optional[Callable[[Dict[str, Any]], Tuple[Iterable[str], int, int]]] = None,
+        prefix_block_size: int = 64,
+        gear: str = "fast",
+        ram_budget: str = "auto",
+        prefill_keep_ratio: Optional[float] = None,
+        presence_penalty: float = 0.0,
+        repetition_penalty: float = 1.0,
+        enable_thinking: bool = True,
+        load_native_weights: bool = True,
+    ):
+        if gear not in ("fast", "auto", "deep"):
+            raise ValueError(f"Unsupported gear={gear!r}; expected 'fast', 'auto', or 'deep'")
+        if prefill_keep_ratio is not None and not (0.0 < float(prefill_keep_ratio) <= 1.0):
+            raise ValueError(f"prefill_keep_ratio must be in (0.0, 1.0], got {prefill_keep_ratio!r}")
+        if not (-2.0 <= float(presence_penalty) <= 2.0):
+            raise ValueError(f"presence_penalty must be in [-2.0, 2.0], got {presence_penalty!r}")
+        if float(repetition_penalty) <= 0.0:
+            raise ValueError(f"repetition_penalty must be > 0.0, got {repetition_penalty!r}")
+        self.model_path = pathlib.Path(model_path) if model_path else None
+        self.pack_dir: Optional[pathlib.Path] = None
+        self.g8d_path: Optional[pathlib.Path] = None
+        self.pack_info: Dict[str, Any] = {}
+        self.model_name = model_name
+        self.upstream_url = upstream_url
+        self.gear = gear
+        self.ram_budget = str(ram_budget)
+        self.prefill_keep_ratio: float = float(prefill_keep_ratio) if prefill_keep_ratio is not None else 1.0
+        self.presence_penalty: float = float(presence_penalty)
+        self.repetition_penalty: float = float(repetition_penalty)
+        self.enable_thinking: bool = bool(enable_thinking)
+        self.prefix_ring = PrefixHashRing(max_entries=64, block_size=prefix_block_size)
+        self.g8d_meta: Dict[str, Any] = {}
+        self._g8d_reader = None
+        self._native_runtime: Optional[NativeQwen4Drop1Runtime] = None
+        self._generate_fn = generate_fn
+
+        if self.model_path is not None:
+            info = resolve_model_pack_paths(self.model_path)
+            self.pack_info = info
+            self.pack_dir = info["pack_dir"]
+            self.g8d_path = info["g8d_path"]
+            if info["has_g8d"]:
+                from invram_run._engine.format.g8d import open_g8d  # type: ignore
+
+                self._g8d_reader = open_g8d(self.g8d_path, verify_codebook=True, hugepages=True)
+                self.g8d_meta = dict(self._g8d_reader.metadata)
+                if model_name == "invram-g8d-local":
+                    self.model_name = self.pack_dir.name if self.model_path.is_dir() else self.g8d_path.stem
+                if (
+                    load_native_weights
+                    and self._generate_fn is None
+                    and self.upstream_url is None
+                    and info["is_full_drop1_pack"]
+                    and self._g8d_reader.has_experts_slab()
+                ):
+                    self._native_runtime = NativeQwen4Drop1Runtime(
+                        pack_dir=self.pack_dir,
+                        g8d_path=self.g8d_path,
+                        ram_budget=self.ram_budget,
+                        gear=self.gear,
+                        prefill_keep_ratio=prefill_keep_ratio,
+                        default_presence_penalty=self.presence_penalty,
+                        default_repetition_penalty=self.repetition_penalty,
+                        default_enable_thinking=self.enable_thinking,
+                    )
+                    self.prefill_keep_ratio = float(self._native_runtime.prefill_keep_ratio)
+                    self._generate_fn = self._native_runtime.generate_stream
+
+    def close(self) -> None:
+        if self._native_runtime is not None:
+            self._native_runtime.close()
+            self._native_runtime = None
+        if self._g8d_reader is not None:
+            self._g8d_reader.close()
+            self._g8d_reader = None
+
+    def match_and_register_prefix(self, messages: List[Dict[str, Any]]) -> Tuple[Optional[str], int]:
+        norm_msgs = normalize_messages_strip_think(messages)
+        toks_norm = _simple_prompt_tokens(norm_msgs)
+        sid, matched, _ = self.prefix_ring.lookup_longest_prefix(toks_norm)
+        new_sid = f"sess_{uuid.uuid4().hex[:10]}"
+        self.prefix_ring.register(new_sid, toks_norm, meta={"ts": time.time()})
+        return sid, matched
+
+    def generate_stream(self, oai_req: Dict[str, Any]) -> Tuple[Iterable[str], int, int]:
+        if self._generate_fn is not None:
+            return self._generate_fn(oai_req)
+        msgs = oai_req.get("messages") or []
+        prompt_toks = max(1, sum(len(flatten_message_content(m.get("content")).split()) for m in msgs if isinstance(m, dict)))
+        last_user = ""
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "user":
+                last_user = flatten_message_content(m.get("content"))
+                break
+        reply = f"[invram-run:{self.model_name}] Ready (g8d_verified={bool(self.g8d_meta)}). Prompt received: {last_user[:120]}"
+        chunks = [w + " " for w in reply.split()]
+        return chunks, prompt_toks, len(chunks)
+
+
+def make_invram_run_server(
+    host: str,
+    port: int,
+    state: LocalInferenceState,
+) -> ThreadingHTTPServer:
+    """Create a multi-threaded HTTP server exposing OpenAI `/v1/chat/completions` & Anthropic `/v1/messages`."""
+    (
+        anthropic_to_openai_request,
+        openai_to_anthropic_response,
+        proxy_anthropic_messages,
+        stream_text_as_anthropic_sse,
+    ) = _load_anthropic_shim()
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+        def _send_json(self, code: int, obj: Dict[str, Any]) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> Dict[str, Any]:
+            n = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(n) if n > 0 else b"{}"
+            return json.loads(body.decode("utf-8"))
+
+        def do_GET(self) -> None:
+            if self.path in ("/health", "/healthz"):
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "engine": "invram-run",
+                        "publisher": state.g8d_meta.get("publisher", "InVRAM Labs"),
+                        "model": state.model_name,
+                        "gear": state.gear,
+                        "ram_budget": state.ram_budget,
+                        "prefill_keep_ratio": state.prefill_keep_ratio,
+                        "presence_penalty": state.presence_penalty,
+                        "repetition_penalty": state.repetition_penalty,
+                        "enable_thinking": state.enable_thinking,
+                        "g8d_loaded": bool(state.g8d_meta),
+                        "pack_dir": str(state.pack_dir) if state.pack_dir else None,
+                        "g8d_file": str(state.g8d_path) if state.g8d_path else None,
+                        "has_engram_int4": bool(state.pack_info.get("has_engram_int4")),
+                        "has_config": bool(state.pack_info.get("has_config")),
+                        "has_tokenizer": bool(state.pack_info.get("has_tokenizer")),
+                        "native_runtime_loaded": state._native_runtime is not None,
+                        "prefix_ring_sessions": len(state.prefix_ring),
+                    },
+                )
+            elif self.path == "/v1/models":
+                self._send_json(
+                    200,
+                    {
+                        "object": "list",
+                        "data": [{"id": state.model_name, "object": "model", "owned_by": "invram-labs"}],
+                    },
+                )
+            else:
+                self._send_json(404, {"error": f"Not found: {self.path}"})
+
+        def do_POST(self) -> None:
+            try:
+                req = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+                return
+
+            if self.path == "/v1/chat/completions":
+                if "presence_penalty" not in req and state.presence_penalty != 0.0:
+                    req["presence_penalty"] = state.presence_penalty
+                if "repetition_penalty" not in req and state.repetition_penalty != 1.0:
+                    req["repetition_penalty"] = state.repetition_penalty
+                msgs = req.get("messages") or []
+                stops = _extract_stop_sequences(req)
+                # Plain-text `<tool_call>` guard: only extract `tool_calls` when `tools` was supplied and `tool_choice != "none"`!
+                allow_tools = bool(req.get("tools")) and req.get("tool_choice") != "none"
+                _, matched = state.match_and_register_prefix(msgs)
+                model_id = str(req.get("model") or state.model_name)
+                try:
+                    chunks, p_toks, _ = state.generate_stream(req)
+                except Exception as exc:
+                    self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
+                    return
+                prefix_hdr = (
+                    state._native_runtime.last_prefix_hit_tokens
+                    if state._native_runtime is not None
+                    else matched
+                )
+                if req.get("stream"):
+                    stream_opts = req.get("stream_options")
+                    inc_usage = True if not isinstance(stream_opts, dict) else bool(stream_opts.get("include_usage", True))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-InVRAM-Prefix-Matched", str(prefix_hdr))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    try:
+                        for ev in _stream_text_as_openai_sse(
+                            chunks,
+                            model=model_id,
+                            stop_sequences=stops,
+                            parse_tools=allow_tools,
+                            prompt_tokens=p_toks,
+                            include_usage=inc_usage,
+                        ):
+                            self.wfile.write(ev)
+                            self.wfile.flush()
+                    except Exception as exc:
+                        err_ev = f"data: {json.dumps({'error': {'type': type(exc).__name__, 'message': str(exc)}})}\n\n"
+                        self.wfile.write(err_ev.encode("utf-8"))
+                        self.wfile.flush()
+                    self.close_connection = True
+                    return
+                try:
+                    emitted = list(chunks)
+                except Exception as exc:
+                    self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
+                    return
+                c_toks = len(emitted)
+                parsed = parse_assistant_output(
+                    "".join(emitted), stop_sequences=stops, id_prefix="call_", parse_tools=allow_tools
+                )
+                oai_msg, finish_reason = _build_openai_assistant_message(parsed)
+                self._send_json(
+                    200,
+                    {
+                        "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": model_id,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": oai_msg,
+                                "finish_reason": finish_reason,
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": p_toks,
+                            "completion_tokens": c_toks,
+                            "total_tokens": p_toks + c_toks,
+                            "prefix_cached_bytes": matched,
+                        },
+                    },
+                )
+                return
+
+            if self.path == "/v1/messages/count_tokens":
+                oai_req = anthropic_to_openai_request(req, default_model=state.model_name)
+                msgs = oai_req.get("messages") or []
+                if state._native_runtime is not None and getattr(state._native_runtime, "tok", None) is not None:
+                    from invram_run.tool_parser import format_qwen_chat_prompt, resolve_enable_thinking
+
+                    prompt_s = format_qwen_chat_prompt(
+                        msgs,
+                        tools=oai_req.get("tools"),
+                        tool_choice=oai_req.get("tool_choice"),
+                        tokenizer=state._native_runtime.tok,
+                        enable_thinking=resolve_enable_thinking(req, default=state.enable_thinking),
+                    )
+                    n_toks = int(state._native_runtime.tok(prompt_s, return_tensors="pt").input_ids.shape[1])
+                else:
+                    n_toks = max(1, len(_simple_prompt_tokens(msgs)) // 4)
+                self._send_json(200, {"input_tokens": n_toks})
+                return
+
+            if self.path == "/v1/messages":
+                if state.upstream_url:
+                    try:
+                        status, ctype, body_or_iter = proxy_anthropic_messages(
+                            req, upstream_base_url=state.upstream_url, default_model=state.model_name
+                        )
+                    except Exception as exc:
+                        self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
+                        return
+                    self.send_response(status)
+                    self.send_header("Content-Type", ctype)
+                    if isinstance(body_or_iter, (bytes, bytearray)):
+                        self.send_header("Content-Length", str(len(body_or_iter)))
+                        self.end_headers()
+                        self.wfile.write(body_or_iter)
+                    else:
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        for chunk in body_or_iter:
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                        self.close_connection = True
+                    return
+
+                oai_req = anthropic_to_openai_request(req, default_model=state.model_name)
+                if "presence_penalty" in req and "presence_penalty" not in oai_req:
+                    oai_req["presence_penalty"] = req["presence_penalty"]
+                elif "presence_penalty" not in oai_req and state.presence_penalty != 0.0:
+                    oai_req["presence_penalty"] = state.presence_penalty
+                if "repetition_penalty" in req and "repetition_penalty" not in oai_req:
+                    oai_req["repetition_penalty"] = req["repetition_penalty"]
+                elif "repetition_penalty" not in oai_req and state.repetition_penalty != 1.0:
+                    oai_req["repetition_penalty"] = state.repetition_penalty
+                for _tk in ("thinking", "reasoning_effort", "enable_thinking", "chat_template_kwargs"):
+                    if _tk in req and _tk not in oai_req:
+                        oai_req[_tk] = req[_tk]
+                stops = _extract_stop_sequences(oai_req)
+                allow_tools = bool(oai_req.get("tools")) and oai_req.get("tool_choice") != "none"
+                _, matched = state.match_and_register_prefix(oai_req.get("messages") or [])
+                model_id = str(oai_req.get("model") or state.model_name)
+                try:
+                    chunks, p_toks, _ = state.generate_stream(oai_req)
+                except Exception as exc:
+                    self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
+                    return
+                prefix_hdr = (
+                    state._native_runtime.last_prefix_hit_tokens
+                    if state._native_runtime is not None
+                    else matched
+                )
+                if req.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-InVRAM-Prefix-Matched", str(prefix_hdr))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    try:
+                        for ev in stream_anthropic_sse(
+                            chunks,
+                            model=model_id,
+                            input_tokens=p_toks,
+                            cache_read_input_tokens=prefix_hdr if state._native_runtime is not None else 0,
+                            stop_sequences=stops,
+                            parse_tools=allow_tools,
+                        ):
+                            self.wfile.write(ev)
+                            self.wfile.flush()
+                    except Exception as exc:
+                        err_ev = f"event: error\ndata: {json.dumps({'type': 'error', 'error': {'type': type(exc).__name__, 'message': str(exc)}})}\n\n"
+                        self.wfile.write(err_ev.encode("utf-8"))
+                        self.wfile.flush()
+                    self.close_connection = True
+                    return
+
+                try:
+                    emitted = list(chunks)
+                except Exception as exc:
+                    self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
+                    return
+                c_toks = len(emitted)
+                parsed = parse_assistant_output(
+                    "".join(emitted), stop_sequences=stops, id_prefix="toolu_", parse_tools=allow_tools
+                )
+                oai_msg, finish_reason = _build_openai_assistant_message(parsed)
+                oai_resp = {
+                    "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
+                    "model": model_id,
+                    "choices": [{"index": 0, "message": oai_msg, "finish_reason": finish_reason}],
+                    "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks},
+                }
+                self._send_json(200, openai_to_anthropic_response(oai_resp, requested_model=model_id))
+                return
+
+            self._send_json(404, {"error": f"Unknown endpoint: {self.path}"})
+
+    return ThreadingHTTPServer((host, int(port)), _Handler)
