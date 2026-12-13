@@ -140,8 +140,10 @@ def run_doctor() -> Dict[str, Any]:
         tier = "cpu_or_small_gpu"
         rec_ctx = "CPU / small checkpoint mode"
 
+    from invram_run import __version__ as _invram_ver
+
     return {
-        "invram_run_version": "0.1.0",
+        "invram_run_version": _invram_ver,
         "license": "FSL-1.1-Apache-2.0 (free single-GPU local inference, zero telemetry)",
         "python": platform.python_version(),
         "platform": platform.platform(),

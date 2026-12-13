@@ -5,11 +5,17 @@ from __future__ import annotations
 
 import json
 import pathlib
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from invram_run._engine.serving.loop_escape import (  # type: ignore
+    LoopEscapeStats,
+    resolve_loop_escape_mode,
+    wrap_generate_stream_with_loop_escape,
+)
 from invram_run._engine.serving.prefix_ring import (  # type: ignore
     PrefixHashRing,
     normalize_messages_strip_think,
@@ -123,16 +129,25 @@ class LocalInferenceState:
         presence_penalty: float = 0.0,
         repetition_penalty: float = 1.0,
         enable_thinking: bool = True,
+        loop_escape: Optional[str] = None,
+        loop_cliff_tokens: int = 4500,
+        disable_engram: bool = False,
+        park_mode: str = "none",
+        park_idle_seconds: float = 300.0,
         load_native_weights: bool = True,
     ):
         if gear not in ("fast", "auto", "deep"):
             raise ValueError(f"Unsupported gear={gear!r}; expected 'fast', 'auto', or 'deep'")
+        if park_mode not in ("none", "ram"):
+            raise ValueError(f"Unsupported park_mode={park_mode!r}; expected 'none' or 'ram'")
         if prefill_keep_ratio is not None and not (0.0 < float(prefill_keep_ratio) <= 1.0):
             raise ValueError(f"prefill_keep_ratio must be in (0.0, 1.0], got {prefill_keep_ratio!r}")
         if not (-2.0 <= float(presence_penalty) <= 2.0):
             raise ValueError(f"presence_penalty must be in [-2.0, 2.0], got {presence_penalty!r}")
         if float(repetition_penalty) <= 0.0:
             raise ValueError(f"repetition_penalty must be > 0.0, got {repetition_penalty!r}")
+        if int(loop_cliff_tokens) < 32:
+            raise ValueError(f"loop_cliff_tokens must be >= 32, got {loop_cliff_tokens!r}")
         self.model_path = pathlib.Path(model_path) if model_path else None
         self.pack_dir: Optional[pathlib.Path] = None
         self.g8d_path: Optional[pathlib.Path] = None
@@ -145,6 +160,21 @@ class LocalInferenceState:
         self.presence_penalty: float = float(presence_penalty)
         self.repetition_penalty: float = float(repetition_penalty)
         self.enable_thinking: bool = bool(enable_thinking)
+        self.loop_escape_mode: str = resolve_loop_escape_mode(
+            loop_escape,
+            enable_thinking=self.enable_thinking,
+            default_mode="rollback",
+        )
+        self.loop_cliff_tokens: int = max(32, int(loop_cliff_tokens))
+        self.last_loop_escape_stats: Dict[str, Any] = LoopEscapeStats(
+            loop_escape_mode=self.loop_escape_mode
+        ).as_dict()
+        self.disable_engram: bool = bool(disable_engram)
+        self.tablefree: bool = bool(disable_engram)
+        self.park_mode: str = str(park_mode)
+        self.park_idle_seconds: float = max(0.0, float(park_idle_seconds))
+        self._park_stop_ev = threading.Event()
+        self._park_thread: Optional[threading.Thread] = None
         self.prefix_ring = PrefixHashRing(max_entries=64, block_size=prefix_block_size)
         self.g8d_meta: Dict[str, Any] = {}
         self._g8d_reader = None
@@ -156,6 +186,7 @@ class LocalInferenceState:
             self.pack_info = info
             self.pack_dir = info["pack_dir"]
             self.g8d_path = info["g8d_path"]
+            self.tablefree = bool(self.disable_engram or info.get("tablefree", False))
             if info["has_g8d"]:
                 from invram_run._engine.format.g8d import open_g8d  # type: ignore
 
@@ -179,11 +210,41 @@ class LocalInferenceState:
                         default_presence_penalty=self.presence_penalty,
                         default_repetition_penalty=self.repetition_penalty,
                         default_enable_thinking=self.enable_thinking,
+                        default_loop_escape=self.loop_escape_mode,
+                        default_loop_cliff_tokens=self.loop_cliff_tokens,
+                        disable_engram=self.disable_engram,
+                        park_mode=self.park_mode,
                     )
                     self.prefill_keep_ratio = float(self._native_runtime.prefill_keep_ratio)
+                    self.tablefree = bool(self._native_runtime.tablefree)
                     self._generate_fn = self._native_runtime.generate_stream
 
+        if self.park_mode == "ram" and self.park_idle_seconds > 0.0 and self._native_runtime is not None:
+            def _idle_park_loop() -> None:
+                while not self._park_stop_ev.wait(timeout=min(5.0, max(0.5, self.park_idle_seconds * 0.25))):
+                    rt = self._native_runtime
+                    if rt is not None and not rt.is_parked:
+                        if (time.time() - float(getattr(rt, "_last_request_ts", 0.0))) >= self.park_idle_seconds:
+                            try:
+                                rt.park_to_ram()
+                            except Exception:
+                                pass
+
+            self._park_thread = threading.Thread(target=_idle_park_loop, name="invram-idle-park", daemon=True)
+            self._park_thread.start()
+
+    def park_to_ram(self) -> Dict[str, Any]:
+        if self._native_runtime is not None:
+            return self._native_runtime.park_to_ram()
+        return {"parked": False, "native_runtime_loaded": False}
+
+    def wake_from_ram(self) -> Dict[str, Any]:
+        if self._native_runtime is not None:
+            return self._native_runtime.wake_from_ram()
+        return {"parked": False, "native_runtime_loaded": False}
+
     def close(self) -> None:
+        self._park_stop_ev.set()
         if self._native_runtime is not None:
             self._native_runtime.close()
             self._native_runtime = None
@@ -200,8 +261,31 @@ class LocalInferenceState:
         return sid, matched
 
     def generate_stream(self, oai_req: Dict[str, Any]) -> Tuple[Iterable[str], int, int]:
+        if self._native_runtime is not None:
+            it, p_toks, max_new = self._native_runtime.generate_stream(oai_req)
+
+            def _sync_stats_iter() -> Iterable[str]:
+                try:
+                    yield from it
+                finally:
+                    if hasattr(it, "close"):
+                        it.close()
+                    if self._native_runtime is not None:
+                        self.last_loop_escape_stats = dict(self._native_runtime.last_loop_escape_stats)
+
+            return _sync_stats_iter(), p_toks, max_new
         if self._generate_fn is not None:
-            return self._generate_fn(oai_req)
+            def _sink(st: Dict[str, Any]) -> None:
+                self.last_loop_escape_stats = dict(st)
+
+            return wrap_generate_stream_with_loop_escape(
+                self._generate_fn,
+                oai_req,
+                default_mode=self.loop_escape_mode,
+                default_cliff_tokens=self.loop_cliff_tokens,
+                default_enable_thinking=self.enable_thinking,
+                stats_sink=_sink,
+            )
         msgs = oai_req.get("messages") or []
         prompt_toks = max(1, sum(len(flatten_message_content(m.get("content")).split()) for m in msgs if isinstance(m, dict)))
         last_user = ""
@@ -248,6 +332,12 @@ def make_invram_run_server(
 
         def do_GET(self) -> None:
             if self.path in ("/health", "/healthz"):
+                rt = state._native_runtime
+                vis_st = rt.vision.status() if (rt is not None and hasattr(rt, "vision")) else {
+                    "available": bool(state.pack_info.get("has_vision")),
+                    "loaded": False,
+                    "vision_vram_mb": 0.0,
+                }
                 self._send_json(
                     200,
                     {
@@ -261,13 +351,27 @@ def make_invram_run_server(
                         "presence_penalty": state.presence_penalty,
                         "repetition_penalty": state.repetition_penalty,
                         "enable_thinking": state.enable_thinking,
+                        "loop_escape": True,
+                        "loop_escape_mode": state.loop_escape_mode,
+                        "loop_cliff_tokens": state.loop_cliff_tokens,
+                        "last_loop_escape": (
+                            dict(rt.last_loop_escape_stats)
+                            if (rt is not None and hasattr(rt, "last_loop_escape_stats"))
+                            else dict(state.last_loop_escape_stats)
+                        ),
+                        "tablefree": state.tablefree,
+                        "v11_mixed_experts": bool(rt.is_v11_mixed_experts) if rt is not None else bool(state.pack_info.get("has_mixed_experts")),
+                        "park_mode": state.park_mode,
+                        "parked": bool(rt.is_parked) if rt is not None else False,
+                        "vision_available": bool(vis_st.get("available")),
+                        "vision_vram_mb": float(vis_st.get("vision_vram_mb", 0.0)),
                         "g8d_loaded": bool(state.g8d_meta),
                         "pack_dir": str(state.pack_dir) if state.pack_dir else None,
                         "g8d_file": str(state.g8d_path) if state.g8d_path else None,
                         "has_engram_int4": bool(state.pack_info.get("has_engram_int4")),
                         "has_config": bool(state.pack_info.get("has_config")),
                         "has_tokenizer": bool(state.pack_info.get("has_tokenizer")),
-                        "native_runtime_loaded": state._native_runtime is not None,
+                        "native_runtime_loaded": rt is not None,
                         "prefix_ring_sessions": len(state.prefix_ring),
                     },
                 )
@@ -422,7 +526,14 @@ def make_invram_run_server(
                     oai_req["repetition_penalty"] = req["repetition_penalty"]
                 elif "repetition_penalty" not in oai_req and state.repetition_penalty != 1.0:
                     oai_req["repetition_penalty"] = state.repetition_penalty
-                for _tk in ("thinking", "reasoning_effort", "enable_thinking", "chat_template_kwargs"):
+                for _tk in (
+                    "thinking",
+                    "reasoning_effort",
+                    "enable_thinking",
+                    "chat_template_kwargs",
+                    "loop_escape",
+                    "loop_cliff_tokens",
+                ):
                     if _tk in req and _tk not in oai_req:
                         oai_req[_tk] = req[_tk]
                 stops = _extract_stop_sequences(oai_req)
@@ -481,6 +592,20 @@ def make_invram_run_server(
                     "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks},
                 }
                 self._send_json(200, openai_to_anthropic_response(oai_resp, requested_model=model_id))
+                return
+
+            if self.path == "/v1/invram/park":
+                try:
+                    self._send_json(200, state.park_to_ram())
+                except Exception as exc:
+                    self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+
+            if self.path == "/v1/invram/wake":
+                try:
+                    self._send_json(200, state.wake_from_ram())
+                except Exception as exc:
+                    self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
 
             self._send_json(404, {"error": f"Unknown endpoint: {self.path}"})

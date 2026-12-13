@@ -18,7 +18,11 @@ from invram_run.server import LocalInferenceState, make_invram_run_server
 
 
 def _inspect_g8d(path: str) -> int:
-    from invram_run._engine.format.g8d import has_experts_slab_header, read_g8d_header  # type: ignore
+    from invram_run._engine.format.g8d import (  # type: ignore
+        has_experts_slab_header,
+        has_mixed_experts_header,
+        read_g8d_header,
+    )
     from invram_run._engine.serving.qwen4_loader import resolve_model_pack_paths  # type: ignore
 
     info = resolve_model_pack_paths(path)
@@ -26,12 +30,17 @@ def _inspect_g8d(path: str) -> int:
     summary = {
         "pack_dir": str(info["pack_dir"]),
         "file": str(info["g8d_path"]),
+        "format_version": meta.get("format_version", "g8d-v1"),
         "publisher": meta.get("publisher"),
         "data_offset": data_off,
         "codebook_sha256": meta.get("codebook_sha256"),
+        "has_codebook_bank": "__codebook__/cb_bank" in specs,
         "has_err_hwy_1h": isinstance(meta.get("err_hwy_1h"), dict),
         "has_experts_slab": has_experts_slab_header(meta, specs),
+        "has_mixed_experts": has_mixed_experts_header(meta, specs),
         "has_engram_int4": info["has_engram_int4"],
+        "tablefree": info.get("tablefree", False),
+        "has_vision": info.get("has_vision", False),
         "has_config": info["has_config"],
         "has_tokenizer": info["has_tokenizer"],
         "num_tensors": len(specs),
@@ -95,6 +104,38 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         default=False,
         help="Disable thinking by default (appends empty <think>\\n\\n</think>\\n unless overridden per request)",
     )
+    p_srv.add_argument(
+        "--loop-escape",
+        type=str,
+        choices=("off", "soft", "rollback"),
+        default=None,
+        help="Track-2 Loop-Escape controller for stalled <think> blocks ('off' when --no-think is set; default 'rollback' otherwise; overridable per request)",
+    )
+    p_srv.add_argument(
+        "--loop-cliff-tokens",
+        type=int,
+        default=4500,
+        help="Token cliff inside unclosed <think> before Loop-Escape triggers (default: 4500; auto-scaled to 0.75*max_tokens when max_tokens < 6000)",
+    )
+    p_srv.add_argument(
+        "--no-engram",
+        action="store_true",
+        default=False,
+        help="Force TableFree Zero-Engram mode (also auto-detected automatically when Engram files are absent)",
+    )
+    p_srv.add_argument(
+        "--park",
+        type=str,
+        choices=("none", "ram"),
+        default="none",
+        help="Idle GPU parking mode ('ram': offload weights to host RAM when idle / via POST /v1/invram/park and auto-wake on next request)",
+    )
+    p_srv.add_argument(
+        "--park-idle-seconds",
+        type=float,
+        default=300.0,
+        help="Auto-park to RAM after N idle seconds when --park ram is set (0 = manual /v1/invram/park only)",
+    )
     p_srv.add_argument("--host", type=str, default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8088)
 
@@ -110,6 +151,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             parser.error(f"--presence-penalty must be in [-2.0, 2.0], got {args.presence_penalty}")
         if float(args.repetition_penalty) <= 0.0:
             parser.error(f"--repetition-penalty must be > 0.0, got {args.repetition_penalty}")
+        if int(args.loop_cliff_tokens) < 32:
+            parser.error(f"--loop-cliff-tokens must be >= 32, got {args.loop_cliff_tokens}")
         state = LocalInferenceState(
             model_path=args.model,
             model_name=args.model_name,
@@ -120,14 +163,20 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             presence_penalty=args.presence_penalty,
             repetition_penalty=args.repetition_penalty,
             enable_thinking=not bool(args.no_think),
+            loop_escape=args.loop_escape,
+            loop_cliff_tokens=int(args.loop_cliff_tokens),
+            disable_engram=bool(args.no_engram),
+            park_mode=args.park,
+            park_idle_seconds=float(args.park_idle_seconds),
         )
         srv = make_invram_run_server(args.host, args.port, state)
         pub = state.g8d_meta.get("publisher", "InVRAM Labs")
         print(
-            f"=== InVRAM Labs | invram-run v0.1.0 (FSL-1.1-Apache-2.0, local single-GPU) ===\n"
+            f"=== InVRAM Labs | invram-run v0.2.0 (FSL-1.1-Apache-2.0, local single-GPU) ===\n"
             f"[invram-run] Serving {state.model_name} (publisher={pub}) on http://{args.host}:{args.port}\n"
             f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} prefill_keep={state.prefill_keep_ratio:.2f} "
-            f"thinking={'on' if state.enable_thinking else 'off'} "
+            f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
+            f"tablefree={state.tablefree} park={state.park_mode} "
             f"presence_penalty={state.presence_penalty:.2f} repetition_penalty={state.repetition_penalty:.2f} | "
             f"OpenAI /v1/chat/completions + Anthropic /v1/messages SSE + PrefixHashRing",
             flush=True,
