@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
-# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
 """Automated Multi-Turn Claude Code (`/v1/messages`) & Cursor/Codex (`/v1/chat/completions`) Tool-Use Test Suite."""
 from __future__ import annotations
 

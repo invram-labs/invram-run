@@ -1,6 +1,6 @@
-# `invram-run` Setup Guide (`v0.2.1`)
+# `invram-run` Setup Guide (`v0.2.2`)
 
-License: **Hybrid FSL-1.1-Apache-2.0** (free for single-GPU local, personal, research, and internal business use; converts to Apache-2.0 after 2 years; commercial inquiries & custom compression: `chris@cjworkspace.com`).
+License: **Non-Converting Free Local / Commercial Binary License** (free for single-GPU local, personal, research, and internal use; **Patent Pending** — see [LICENSE](LICENSE); commercial inquiries & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 ## 1. Install & Check Your Hardware
 

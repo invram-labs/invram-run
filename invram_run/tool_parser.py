@@ -1,5 +1,5 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
-# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
 """Qwen3/Qwen4 Tool-Call & `<think>` Parser + Chat Prompt Formatter for OpenAI & Anthropic Endpoints.
 
 Zero external dependencies. Ships as readable top-level Python source (Hybrid Option A):

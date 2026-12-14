@@ -1,6 +1,6 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
-# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
-"""`invram-run` CLI entrypoint (`doctor`, `serve`, `inspect`)."""
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
+"""`invram-run` CLI entrypoint (`setup`, `doctor`, `serve`, `inspect`)."""
 from __future__ import annotations
 
 import os
@@ -9,12 +9,523 @@ import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
+import hashlib
 import json
+import pathlib
+import shlex
+import shutil
 import sys
-from typing import List, Optional
+import urllib.request
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from invram_run.doctor import doctor_main
-from invram_run.server import LocalInferenceState, make_invram_run_server
+from invram_run import __version__ as INVRAM_RUN_VERSION
+from invram_run.doctor import doctor_main, run_doctor
+
+DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
+DEFAULT_MODEL_NAME = "invram-g8d-local"
+
+ENGRAM_TIER_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "none",
+        "size_label": "0 MB",
+        "extra_gb": 0.0,
+        "summary": "Zero-Engram Flagship (single 12.0 GB coding & reasoning file, 0 VRAM)",
+        "ram_band": "4-32 GB RAM PCs",
+    },
+    {
+        "id": "full",
+        "size_label": "+10.6 GB",
+        "extra_gb": 10.8,
+        "summary": "Full-Engram Knowledge Pack (CPU-pinned INT4 knowledge table, 58% TriviaQA, 50/50 AgentSmoke-50, 58.1% GPQA, 0 VRAM)",
+        "ram_band": "32-64+ GB RAM PCs",
+    },
+)
+
+CLIENT_CHOICES: Tuple[Tuple[str, str], ...] = (
+    ("claude-code", "Claude Code (Anthropic /v1/messages)"),
+    ("hermes", "Hermes Agent (OpenAI /v1)"),
+    ("cline", "Cline / Roo Code (OpenAI Compatible)"),
+    ("open-webui", "Open WebUI (OpenAI /v1)"),
+    ("aider", "Aider (OpenAI /v1)"),
+    ("cursor", "Cursor (Custom OpenAI Base URL)"),
+    ("none", "Skip client snippet"),
+)
+
+
+def recommend_engram_tier(host_ram_gb: float) -> str:
+    """Dynamically recommend Zero-Engram Flagship (`none`) vs Full-Engram Knowledge Pack (`full`, 0 MiB VRAM)."""
+    if host_ram_gb >= 31.0:
+        return "full"
+    return "none"
+
+
+def _free_disk_gb(path: pathlib.Path) -> float:
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        return round(shutil.disk_usage(probe).free / 1e9, 1)
+    except Exception:
+        return 0.0
+
+
+def _sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _parse_sha256sums(text: str) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split()
+        if len(parts) >= 2 and len(parts[0]) == 64:
+            fname = parts[-1].lstrip("*")
+            out[fname] = parts[0].lower()
+    return out
+
+
+def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -> List[Dict[str, Any]]:
+    """Select tier-matched .g8d + Qwen4 tokenizer/config files PLUS matching Engram sidecar files for `engram_tier`."""
+    core_exact = {
+        "config.json",
+        "configuration.json",
+        "generation_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "vocab.json",
+        "merges.txt",
+        "chat_template.jinja",
+        "tiktoken.model",
+        "tokenization_qwen4.py",
+        "encoding_qwen4.py",
+        "processing_qwen4.py",
+        "preprocessor_config.json",
+        "processor_config.json",
+        "video_preprocessor_config.json",
+        "qwen4_detector.py",
+        "LICENSE",
+        "SHA256SUMS",
+        "SHA256SUMS.txt",
+    }
+    tier_prefixes = {
+        "full": ("engram_full", "engram_int4", "engram_int8", "engram_"),
+    }
+    selected: List[Dict[str, Any]] = []
+    g8d_candidates: List[Dict[str, Any]] = []
+    for item in repo_files:
+        if item.get("type") != "file":
+            continue
+        rpath = str(item.get("path", ""))
+        if "/" in rpath:
+            continue
+        low = rpath.lower()
+        if rpath in core_exact:
+            selected.append(item)
+            continue
+        if low.endswith(".g8d"):
+            g8d_candidates.append(item)
+            continue
+        if engram_tier in tier_prefixes:
+            prefs = tier_prefixes[engram_tier]
+            if engram_tier == "full":
+                if (
+                    low.startswith(("engram_full", "engram_int4", "engram_int8"))
+                    or low in ("engram_int4.bin", "engram_int8.bin", "engram_scales.bin", "engram_meta.json")
+                ):
+                    selected.append(item)
+            elif any(low.startswith(p) for p in prefs):
+                selected.append(item)
+
+    if g8d_candidates:
+        preferred_suffix = "-full-engram.g8d" if engram_tier == "full" else "-zero-engram.g8d"
+        picked = next(
+            (it for it in g8d_candidates if str(it.get("path", "")).lower().endswith(preferred_suffix)),
+            g8d_candidates[0],
+        )
+        selected.append(picked)
+    return selected
+
+
+def _fetch_hf_tree(repo_id: str) -> List[Dict[str, Any]]:
+    url = f"https://huggingface.co/api/models/{repo_id}/tree/main"
+    req = urllib.request.Request(url, headers={"User-Agent": f"invram-run/{INVRAM_RUN_VERSION}"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _download_file_urllib(url: str, dst: pathlib.Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": f"invram-run/{INVRAM_RUN_VERSION}"})
+    with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as fh:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        last_pct = -5
+        while True:
+            buf = resp.read(1024 * 1024)
+            if not buf:
+                break
+            fh.write(buf)
+            done += len(buf)
+            if total > 0:
+                pct = int((done * 100) // total)
+                if pct >= last_pct + 5 or done == total:
+                    last_pct = pct
+                    print(
+                        f"\r  downloading {dst.name}: {done / 1e6:7.1f} / {total / 1e6:.1f} MB ({pct:3d}%)",
+                        end="",
+                        flush=True,
+                    )
+        if total > 0:
+            print("", flush=True)
+    tmp.replace(dst)
+
+
+def _download_and_verify_pack(
+    repo_id: str,
+    model_dir: pathlib.Path,
+    engram_tier: str,
+) -> Dict[str, Any]:
+    """Download core v1.1.5 pack + selected Engram tier sidecar from HuggingFace and verify SHA-256."""
+    model_dir.mkdir(parents=True, exist_ok=True)
+    tree = _fetch_hf_tree(repo_id)
+    files = _select_repo_files(tree, engram_tier)
+    if not files:
+        raise RuntimeError(f"No downloadable model files found in HF repo {repo_id!r}")
+
+    try:
+        from huggingface_hub import hf_hub_download  # type: ignore
+    except Exception:
+        hf_hub_download = None
+
+    sha_map: Dict[str, str] = {}
+    verified: List[Dict[str, Any]] = []
+
+    # Download SHA256SUMS first if present so we can verify every artifact against it too
+    ordered = sorted(files, key=lambda x: (0 if "SHA256" in str(x.get("path", "")).upper() else 1, str(x.get("path", ""))))
+    for item in ordered:
+        fname = str(item["path"])
+        dst = model_dir / fname
+        lfs_sha = str((item.get("lfs") or {}).get("oid") or "").lower()
+        exp_sha = sha_map.get(fname) or (lfs_sha if len(lfs_sha) == 64 else "")
+        exp_size = int(item.get("size") or 0)
+
+        need_dl = not dst.is_file()
+        if not need_dl and exp_size > 0 and dst.stat().st_size != exp_size:
+            need_dl = True
+        if not need_dl and exp_sha and fname.endswith((".g8d", ".bin")):
+            if _sha256_file(dst) != exp_sha:
+                need_dl = True
+
+        if need_dl:
+            if hf_hub_download is not None:
+                print(f"  [fetch] {fname} ({exp_size / 1e6:.1f} MB) via huggingface_hub ...", flush=True)
+                hf_hub_download(
+                    repo_id=repo_id,
+                    filename=fname,
+                    local_dir=str(model_dir),
+                )
+            else:
+                url = f"https://huggingface.co/{repo_id}/resolve/main/{fname}"
+                _download_file_urllib(url, dst)
+        else:
+            print(f"  [cached] {fname} (already present)", flush=True)
+
+        if "SHA256" in fname.upper() and dst.is_file():
+            sha_map.update(_parse_sha256sums(dst.read_text(encoding="utf-8", errors="ignore")))
+
+        got_sha = ""
+        if exp_sha or fname.endswith((".g8d", ".bin")):
+            print(f"  [sha256] verifying {fname} ...", end=" ", flush=True)
+            got_sha = _sha256_file(dst)
+            if exp_sha and got_sha != exp_sha:
+                print("MISMATCH!", flush=True)
+                raise ValueError(
+                    f"SHA-256 verification FAILED for {fname}: got {got_sha}, expected {exp_sha}"
+                )
+            print(f"OK ({got_sha[:12]}...)", flush=True)
+        verified.append({"file": fname, "bytes": int(dst.stat().st_size), "sha256": got_sha or None})
+
+    return {"repo": repo_id, "model_dir": str(model_dir), "files": verified}
+
+
+def format_client_snippet(client: str, host: str, port: int, model_name: str = DEFAULT_MODEL_NAME) -> str:
+    """Return copy-paste configuration snippet for the user's chosen coding/chat client."""
+    base = f"http://{host}:{port}"
+    c = str(client).strip().lower()
+    if c == "claude-code":
+        return (
+            f"ANTHROPIC_BASE_URL={base} \\\n"
+            f"ANTHROPIC_API_KEY=invram-local \\\n"
+            f"claude --model {model_name}"
+        )
+    if c == "hermes":
+        return (
+            f"# Add to ~/.hermes/config.yaml (or export env):\n"
+            f"OPENAI_BASE_URL={base}/v1\n"
+            f"OPENAI_API_KEY=invram-local\n"
+            f"HERMES_MODEL={model_name}"
+        )
+    if c == "cline":
+        return (
+            f"# Cline / Roo Code -> API Provider: OpenAI Compatible\n"
+            f"Base URL : {base}/v1\n"
+            f"API Key  : invram-local\n"
+            f"Model ID : {model_name}"
+        )
+    if c == "open-webui":
+        return (
+            f"# Open WebUI -> Settings -> Connections -> OpenAI API\n"
+            f"OPENAI_API_BASE_URL={base}/v1\n"
+            f"OPENAI_API_KEY=invram-local\n"
+            f"Model: {model_name}"
+        )
+    if c == "aider":
+        return (
+            f"OPENAI_API_BASE={base}/v1 \\\n"
+            f"OPENAI_API_KEY=invram-local \\\n"
+            f"aider --model openai/{model_name}"
+        )
+    if c == "cursor":
+        return (
+            f"# Cursor -> Settings -> Models -> Override OpenAI Base URL\n"
+            f"Base URL : {base}/v1\n"
+            f"API Key  : invram-local\n"
+            f"Model    : {model_name}"
+        )
+    return f"# OpenAI Base URL: {base}/v1 | Anthropic Base URL: {base} | Model: {model_name}"
+
+
+def build_serve_command(
+    *,
+    model_dir: pathlib.Path,
+    engram_tier: str,
+    engram_device: str,
+    loop_escape: str,
+    park_mode: str,
+    ram_budget: str,
+    host: str,
+    port: int,
+    model_name: str = DEFAULT_MODEL_NAME,
+) -> List[str]:
+    cmd = [
+        "invram-run",
+        "serve",
+        "--model",
+        str(model_dir),
+        "--model-name",
+        str(model_name),
+        "--engram",
+        str(engram_tier),
+    ]
+    if engram_device != "cpu":
+        cmd.extend(["--engram-device", str(engram_device)])
+    cmd.extend(
+        [
+            "--loop-escape",
+            str(loop_escape),
+            "--park",
+            str(park_mode),
+            "--ram-budget",
+            str(ram_budget),
+            "--host",
+            str(host),
+            "--port",
+            str(int(port)),
+        ]
+    )
+    return cmd
+
+
+def run_setup_wizard(
+    args: argparse.Namespace,
+    *,
+    input_fn: Callable[[str], str] = input,
+    doctor_fn: Callable[[], Dict[str, Any]] = run_doctor,
+    download_fn: Callable[[str, pathlib.Path, str], Dict[str, Any]] = _download_and_verify_pack,
+) -> Tuple[int, Dict[str, Any]]:
+    """Interactive + non-interactive (`--yes`) terminal setup wizard for `invram-run`."""
+    non_interactive = bool(args.yes) or (not sys.stdin.isatty() and input_fn is input)
+    model_dir = pathlib.Path(args.model_dir).expanduser().resolve()
+    try:
+        doc = doctor_fn()
+    except Exception as exc:
+        doc = {"host_ram_gb": 0.0, "vram_gb": 0.0, "gpus": [], "error": str(exc)}
+
+    host_ram_gb = float(doc.get("host_ram_gb") or 0.0)
+    gpus = doc.get("gpus") or []
+    vram_gb = float(
+        doc.get("vram_gb")
+        or (gpus[0].get("vram_gb") if gpus else 0.0)
+        or (gpus[0].get("total_memory_gb") if gpus else 0.0)
+        or 0.0
+    )
+    gpu_name = str(gpus[0]["name"]) if gpus else "No CUDA GPU detected"
+    disk_gb = _free_disk_gb(model_dir)
+    rec_tier = recommend_engram_tier(host_ram_gb)
+    ram_disp = f"{int(round(host_ram_gb))} GB" if host_ram_gb > 0 else "your"
+
+    def _p(msg: str = "") -> None:
+        if not args.json:
+            print(msg, flush=True)
+
+    _p(f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} Setup Wizard ===")
+    _p(f"Hardware: {gpu_name} ({vram_gb:.1f} GB VRAM) | {host_ram_gb:.1f} GB RAM | {disk_gb:.1f} GB free disk")
+    if doc.get("engine", {}).get("errors"):
+        for err in doc["engine"]["errors"]:
+            _p(f"  [!] {err}")
+
+    # 1. Choose Knowledge Pack (`none` = Zero-Engram Flagship | `full` = Full-Engram Knowledge Pack)
+    req_engram = args.engram
+    if req_engram == "auto" or (req_engram is None and non_interactive):
+        chosen_engram = rec_tier
+    elif req_engram in ("none", "full"):
+        chosen_engram = req_engram
+    else:
+        _p("\nChoose Pack (--engram, CPU-pinned, 0 MiB VRAM):")
+        default_idx = 1
+        for i, spec in enumerate(ENGRAM_TIER_SPECS, start=1):
+            is_rec = spec["id"] == rec_tier
+            if is_rec:
+                default_idx = i
+            tag = f" (Recommended for your {ram_disp} RAM)" if is_rec else ""
+            _p(f"  [{i}] {spec['id']:<4} ({spec['size_label']:<8}) — {spec['summary']}{tag}")
+        raw = input_fn(f"Select [1-2] (default {default_idx} = {rec_tier}): ").strip().lower()
+        if not raw:
+            chosen_engram = rec_tier
+        elif raw in ("1", "2"):
+            chosen_engram = ENGRAM_TIER_SPECS[int(raw) - 1]["id"]
+        elif raw in ("none", "full"):
+            chosen_engram = raw
+        else:
+            chosen_engram = rec_tier
+
+    # 2. Smart 1-line runtime toggles
+    loop_escape = str(args.loop_escape or "rollback")
+    park_mode = str(args.park or "ram")
+    ram_budget = str(args.ram_budget or "auto")
+    engram_device = str(args.engram_device or "cpu")
+    host = str(args.host or "127.0.0.1")
+    port = int(args.port)
+    model_name = str(args.model_name or DEFAULT_MODEL_NAME)
+
+    if not non_interactive:
+        ans_le = input_fn(f"\nAnti-loop thinking guard (--loop-escape {loop_escape}) [Y/n]: ").strip().lower()
+        if ans_le in ("n", "no", "off"):
+            loop_escape = "off"
+        ans_pk = input_fn(f"Idle GPU memory parking (--park {park_mode}, frees VRAM when idle) [Y/n]: ").strip().lower()
+        if ans_pk in ("n", "no", "none"):
+            park_mode = "none"
+        ans_port = input_fn(f"Server port [{port}]: ").strip()
+        if ans_port.isdigit() and 1 <= int(ans_port) <= 65535:
+            port = int(ans_port)
+
+    # 3. Choose coding/chat client for copy-paste snippet
+    req_client = args.client
+    if req_client is not None:
+        chosen_client = req_client
+    elif non_interactive:
+        chosen_client = "claude-code"
+    else:
+        _p("\nChoose your client for copy-paste setup config:")
+        for i, (_, label) in enumerate(CLIENT_CHOICES, start=1):
+            _p(f"  [{i}] {label}")
+        raw_c = input_fn("Select [1-7] (default 1 = Claude Code): ").strip().lower()
+        if not raw_c:
+            chosen_client = "claude-code"
+        elif raw_c.isdigit() and 1 <= int(raw_c) <= len(CLIENT_CHOICES):
+            chosen_client = CLIENT_CHOICES[int(raw_c) - 1][0]
+        elif any(raw_c == cid for cid, _ in CLIENT_CHOICES):
+            chosen_client = raw_c
+        else:
+            chosen_client = "claude-code"
+
+    # 4. Disk check + Download & SHA-256 verify
+    tier_extra_gb = next((s["extra_gb"] for s in ENGRAM_TIER_SPECS if s["id"] == chosen_engram), 0.0)
+    est_need_gb = round(12.2 + tier_extra_gb, 1)
+    download_info: Dict[str, Any] = {"skipped": bool(args.no_download), "files": []}
+    if not args.no_download:
+        if disk_gb > 0.0 and disk_gb < est_need_gb:
+            _p(f"\n[!] Warning: ~{est_need_gb:.1f} GB needed, {disk_gb:.1f} GB free at {model_dir}.")
+        _p(f"\nDownloading & SHA-256 verifying {args.repo} (engram={chosen_engram}) -> {model_dir} ...")
+        download_info = download_fn(str(args.repo), model_dir, chosen_engram)
+
+    serve_cmd = build_serve_command(
+        model_dir=model_dir,
+        engram_tier=chosen_engram,
+        engram_device=engram_device,
+        loop_escape=loop_escape,
+        park_mode=park_mode,
+        ram_budget=ram_budget,
+        host=host,
+        port=port,
+        model_name=model_name,
+    )
+    serve_cmd_str = " ".join(shlex.quote(c) for c in serve_cmd)
+    client_snippet = format_client_snippet(chosen_client, host, port, model_name=model_name)
+
+    # Save profile cleanly under ~/.config/invram-run/profile.json
+    profile_path = pathlib.Path.home() / ".config" / "invram-run" / "profile.json"
+    summary: Dict[str, Any] = {
+        "version": INVRAM_RUN_VERSION,
+        "hardware": {
+            "gpu": gpu_name,
+            "vram_gb": vram_gb,
+            "host_ram_gb": host_ram_gb,
+            "free_disk_gb": disk_gb,
+            "recommended_engram": rec_tier,
+        },
+        "config": {
+            "repo": str(args.repo),
+            "model_dir": str(model_dir),
+            "model_name": model_name,
+            "engram": chosen_engram,
+            "engram_device": engram_device,
+            "loop_escape": loop_escape,
+            "park": park_mode,
+            "ram_budget": ram_budget,
+            "host": host,
+            "port": port,
+            "client": chosen_client,
+        },
+        "download": download_info,
+        "serve_command": serve_cmd_str,
+        "client_snippet": client_snippet,
+        "profile_path": str(profile_path),
+    }
+    try:
+        profile_path.parent.mkdir(parents=True, exist_ok=True)
+        profile_path.write_text(json.dumps(summary["config"], indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+    if args.json:
+        print(json.dumps(summary, indent=2), flush=True)
+    else:
+        _p("\n=== Ready! ===")
+        _p(f"Start server:\n  {serve_cmd_str}\n")
+        _p(f"Client config ({chosen_client}):\n{client_snippet}\n")
+
+    should_launch = False
+    if getattr(args, "launch", False):
+        should_launch = True
+    elif not non_interactive and not getattr(args, "no_launch", False) and not args.no_download:
+        ans_go = input_fn("Launch invram-run serve now? [Y/n]: ").strip().lower()
+        should_launch = ans_go in ("", "y", "yes")
+
+    if should_launch:
+        return cli_main(serve_cmd[1:]), summary
+    return 0, summary
 
 
 def _inspect_g8d(path: str) -> int:
@@ -35,9 +546,11 @@ def _inspect_g8d(path: str) -> int:
         "data_offset": data_off,
         "codebook_sha256": meta.get("codebook_sha256"),
         "has_codebook_bank": "__codebook__/cb_bank" in specs,
+        "has_vq1_codebooks": any(k.startswith("__codebook__/vq1_") for k in specs),
         "has_err_hwy_1h": isinstance(meta.get("err_hwy_1h"), dict),
         "has_experts_slab": has_experts_slab_header(meta, specs),
         "has_mixed_experts": has_mixed_experts_header(meta, specs),
+        "engram_tiers": info.get("engram_tiers", []),
         "has_engram_int4": info["has_engram_int4"],
         "tablefree": info.get("tablefree", False),
         "has_vision": info.get("has_vision", False),
@@ -53,19 +566,42 @@ def _inspect_g8d(path: str) -> int:
 def cli_main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="invram-run",
-        description="Free local single-GPU .g8d inference runner (FSL-1.1-Apache-2.0)",
+        description="Free local single-GPU .g8d inference runner (Patent Pending — https://invram.ai)",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_doc = sub.add_parser("doctor", help="Inspect GPU, VRAM, DDR4, THP HugePages, and compiled engine status")
     p_doc.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_ins = sub.add_parser("inspect", help="Validate and inspect a .g8d v1 checkpoint header (zero pickle)")
+    p_ins = sub.add_parser("inspect", help="Validate and inspect a .g8d v1/v1.1/v1.1.5 checkpoint header (zero pickle)")
     p_ins.add_argument("path", type=str, help="Path to .g8d checkpoint file")
 
+    p_set = sub.add_parser("setup", help="Interactive hardware-aware setup wizard (also supports --yes for agents)")
+    p_set.add_argument("-y", "--yes", action="store_true", default=False, help="Non-interactive mode using smart hardware defaults")
+    p_set.add_argument("--engram", type=str, choices=("auto", "none", "full"), default=None, help="Knowledge pack: none (Zero-Engram Flagship) or full (Full-Engram Knowledge Pack, 0 MiB VRAM)")
+    p_set.add_argument("--engram-device", type=str, choices=("cpu", "cuda"), default="cpu", help="Engram placement (default: cpu-pinned RAM; cuda optional on 16+ GB)")
+    p_set.add_argument("--client", type=str, choices=tuple(c for c, _ in CLIENT_CHOICES), default=None, help="Client config snippet to print")
+    p_set.add_argument("--repo", type=str, default=DEFAULT_HF_REPO, help="HuggingFace model repo ID")
+    p_set.add_argument(
+        "--model-dir",
+        type=str,
+        default=str(pathlib.Path.home() / ".cache" / "invram" / "models" / "Qwen4-35B-A3B-Gauss8D-12GB-1M"),
+        help="Target local directory for downloaded model pack",
+    )
+    p_set.add_argument("--model-name", type=str, default=DEFAULT_MODEL_NAME, help="Served model ID")
+    p_set.add_argument("--loop-escape", type=str, choices=("off", "soft", "rollback"), default="rollback", help="Loop-escape default (default: rollback)")
+    p_set.add_argument("--park", type=str, choices=("none", "ram"), default="ram", help="Idle GPU park mode (default: ram)")
+    p_set.add_argument("--ram-budget", type=str, default="auto", help="Host RAM budget (default: auto)")
+    p_set.add_argument("--host", type=str, default="127.0.0.1")
+    p_set.add_argument("--port", type=int, default=8088)
+    p_set.add_argument("--no-download", action="store_true", default=False, help="Skip downloading files (print plan & config only)")
+    p_set.add_argument("--launch", action="store_true", default=False, help="Launch `invram-run serve` immediately after setup")
+    p_set.add_argument("--no-launch", action="store_true", default=False, help="Do not prompt to launch server after setup")
+    p_set.add_argument("--json", action="store_true", default=False, help="Emit JSON summary")
+
     p_srv = sub.add_parser("serve", help="Start local OpenAI + Anthropic /v1/messages SSE inference server")
-    p_srv.add_argument("--model", type=str, default=None, help="Path to Drop #1 pack directory OR model.g8d file")
-    p_srv.add_argument("--model-name", type=str, default="invram-g8d-local", help="Served model ID")
+    p_srv.add_argument("--model", type=str, default=None, help="Path to model pack directory OR model.g8d file")
+    p_srv.add_argument("--model-name", type=str, default=DEFAULT_MODEL_NAME, help="Served model ID")
     p_srv.add_argument("--upstream-url", type=str, default=None, help="Optional upstream OpenAI base URL to proxy")
     p_srv.add_argument(
         "--gear",
@@ -78,7 +614,21 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         "--ram-budget",
         type=str,
         default="auto",
-        help="Host RAM budget for INT4 Engram hot-pin (auto: ~2.5 GB pin + NVMe pread on 16-32 GB DDR4, full 10.5 GB on 64 GB+)",
+        help="Host RAM budget for Engram hot-pin (auto: smart DDR4 pin + NVMe pread on 16-32 GB, full on 64 GB+)",
+    )
+    p_srv.add_argument(
+        "--engram",
+        type=str,
+        choices=("auto", "none", "full"),
+        default="auto",
+        help="CPU-pinned Engram knowledge pack (auto|none|full; 0 MiB VRAM by default)",
+    )
+    p_srv.add_argument(
+        "--engram-device",
+        type=str,
+        choices=("cpu", "cuda"),
+        default="cpu",
+        help="Engram placement: 'cpu' (default, 0 MiB VRAM for 12 GB GPUs) or 'cuda' (optional VRAM pin on 16+ GB cards)",
     )
     p_srv.add_argument(
         "--prefill-keep",
@@ -121,7 +671,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         "--no-engram",
         action="store_true",
         default=False,
-        help="Force TableFree Zero-Engram mode (also auto-detected automatically when Engram files are absent)",
+        help="Alias for --engram none (force TableFree Zero-Engram mode)",
     )
     p_srv.add_argument(
         "--park",
@@ -144,7 +694,12 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         return doctor_main(as_json=bool(args.json))
     if args.cmd == "inspect":
         return _inspect_g8d(args.path)
+    if args.cmd == "setup":
+        rc, _ = run_setup_wizard(args)
+        return rc
     if args.cmd == "serve":
+        from invram_run.server import LocalInferenceState, make_invram_run_server
+
         if args.prefill_keep is not None and not (0.0 < float(args.prefill_keep) <= 1.0):
             parser.error(f"--prefill-keep must be in (0.0, 1.0], got {args.prefill_keep}")
         if not (-2.0 <= float(args.presence_penalty) <= 2.0):
@@ -153,6 +708,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             parser.error(f"--repetition-penalty must be > 0.0, got {args.repetition_penalty}")
         if int(args.loop_cliff_tokens) < 32:
             parser.error(f"--loop-cliff-tokens must be >= 32, got {args.loop_cliff_tokens}")
+        eff_engram = "none" if bool(args.no_engram) else str(args.engram)
         state = LocalInferenceState(
             model_path=args.model,
             model_name=args.model_name,
@@ -165,18 +721,20 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             enable_thinking=not bool(args.no_think),
             loop_escape=args.loop_escape,
             loop_cliff_tokens=int(args.loop_cliff_tokens),
-            disable_engram=bool(args.no_engram),
+            disable_engram=bool(args.no_engram or eff_engram == "none"),
+            engram_tier=eff_engram,
+            engram_device=str(args.engram_device),
             park_mode=args.park,
             park_idle_seconds=float(args.park_idle_seconds),
         )
         srv = make_invram_run_server(args.host, args.port, state)
         pub = state.g8d_meta.get("publisher", "InVRAM Labs")
         print(
-            f"=== InVRAM Labs | invram-run v0.2.0 (FSL-1.1-Apache-2.0, local single-GPU) ===\n"
+            f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} (Free Local Binary, Patent Pending — https://invram.ai) ===\n"
             f"[invram-run] Serving {state.model_name} (publisher={pub}) on http://{args.host}:{args.port}\n"
             f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} prefill_keep={state.prefill_keep_ratio:.2f} "
             f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
-            f"tablefree={state.tablefree} park={state.park_mode} "
+            f"engram={state.engram_tier}({state.engram_device}) tablefree={state.tablefree} park={state.park_mode} "
             f"presence_penalty={state.presence_penalty:.2f} repetition_penalty={state.repetition_penalty:.2f} | "
             f"OpenAI /v1/chat/completions + Anthropic /v1/messages SSE + PrefixHashRing",
             flush=True,

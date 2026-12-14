@@ -1,5 +1,5 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
-# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
 """Single-GPU Local Inference HTTP Server: OpenAI `/v1/chat/completions` + Anthropic `/v1/messages` SSE + PrefixHashRing."""
 from __future__ import annotations
 
@@ -132,6 +132,8 @@ class LocalInferenceState:
         loop_escape: Optional[str] = None,
         loop_cliff_tokens: int = 4500,
         disable_engram: bool = False,
+        engram_tier: str = "auto",
+        engram_device: str = "cpu",
         park_mode: str = "none",
         park_idle_seconds: float = 300.0,
         load_native_weights: bool = True,
@@ -140,6 +142,10 @@ class LocalInferenceState:
             raise ValueError(f"Unsupported gear={gear!r}; expected 'fast', 'auto', or 'deep'")
         if park_mode not in ("none", "ram"):
             raise ValueError(f"Unsupported park_mode={park_mode!r}; expected 'none' or 'ram'")
+        if str(engram_tier).strip().lower() not in ("auto", "none", "full", "off"):
+            raise ValueError(f"Unsupported engram_tier={engram_tier!r}; expected auto|none|full")
+        if str(engram_device).strip().lower() not in ("cpu", "cuda"):
+            raise ValueError(f"Unsupported engram_device={engram_device!r}; expected 'cpu' or 'cuda'")
         if prefill_keep_ratio is not None and not (0.0 < float(prefill_keep_ratio) <= 1.0):
             raise ValueError(f"prefill_keep_ratio must be in (0.0, 1.0], got {prefill_keep_ratio!r}")
         if not (-2.0 <= float(presence_penalty) <= 2.0):
@@ -169,8 +175,10 @@ class LocalInferenceState:
         self.last_loop_escape_stats: Dict[str, Any] = LoopEscapeStats(
             loop_escape_mode=self.loop_escape_mode
         ).as_dict()
-        self.disable_engram: bool = bool(disable_engram)
-        self.tablefree: bool = bool(disable_engram)
+        self.disable_engram: bool = bool(disable_engram or str(engram_tier).strip().lower() in ("none", "off"))
+        self.engram_tier: str = "none" if self.disable_engram else str(engram_tier).strip().lower()
+        self.engram_device: str = str(engram_device).strip().lower()
+        self.tablefree: bool = bool(self.disable_engram)
         self.park_mode: str = str(park_mode)
         self.park_idle_seconds: float = max(0.0, float(park_idle_seconds))
         self._park_stop_ev = threading.Event()
@@ -213,10 +221,13 @@ class LocalInferenceState:
                         default_loop_escape=self.loop_escape_mode,
                         default_loop_cliff_tokens=self.loop_cliff_tokens,
                         disable_engram=self.disable_engram,
+                        engram_tier=self.engram_tier,
+                        engram_device=self.engram_device,
                         park_mode=self.park_mode,
                     )
                     self.prefill_keep_ratio = float(self._native_runtime.prefill_keep_ratio)
                     self.tablefree = bool(self._native_runtime.tablefree)
+                    self.engram_tier = str(getattr(self._native_runtime, "engram_tier", self.engram_tier))
                     self._generate_fn = self._native_runtime.generate_stream
 
         if self.park_mode == "ram" and self.park_idle_seconds > 0.0 and self._native_runtime is not None:
@@ -368,6 +379,9 @@ def make_invram_run_server(
                         "g8d_loaded": bool(state.g8d_meta),
                         "pack_dir": str(state.pack_dir) if state.pack_dir else None,
                         "g8d_file": str(state.g8d_path) if state.g8d_path else None,
+                        "engram_tier": state.engram_tier,
+                        "engram_device": state.engram_device,
+                        "engram_tiers_available": list(state.pack_info.get("engram_tiers") or []),
                         "has_engram_int4": bool(state.pack_info.get("has_engram_int4")),
                         "has_config": bool(state.pack_info.get("has_config")),
                         "has_tokenizer": bool(state.pack_info.get("has_tokenizer")),

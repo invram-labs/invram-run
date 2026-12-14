@@ -1,6 +1,6 @@
-# `invram-run` — Local Single-GPU Runner for `.g8d` Models (`v0.2.1`)
+# `invram-run` — Local Single-GPU Runner for `.g8d` Models (`v0.2.2`)
 
-License: **Hybrid FSL-1.1-Apache-2.0** (free for local, personal, research, and internal business single-GPU use; converts to Apache-2.0 after 2 years; commercial licensing & custom model compression: `chris@cjworkspace.com`).
+License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 Run 35B+ MoE `.g8d` models at up to `1M` context on a single consumer GPU (`12 GB` VRAM + `16 GB` system RAM, or all-VRAM `1M` on `16 GB+`), with no account or license key required.
 
@@ -111,7 +111,7 @@ Sustained `512`-token Python code generation (`temp=0`, `invram-run v0.2.1`, fre
 - **Cold boot & short 5-workload decode (`3060`, `v0.2.1`):** Boots in `10.84 GiB` VRAM / `2.66 GiB` RAM · `config_edit` `134.8` · `json` `110.3` · `math` `95.6` · `code` `84.7` · `prose` `57.6 tok/s` (`11.04 GiB` VRAM).
 - **Quality (`v1.1`, raw JSONs in HF `receipts/v1.1/`):** `WT2-8K` KLD `0.347` (`-39%`), Conf Flips `2.68%` (`-41%`) · Mid-Run Spec-Change Coding (`33K–133K`) `20/21` (`95.2%`) · `MBPP-Exec` `81.67%` (beats BF16 `80.0%`) · `HumanEval / HE+` `87.2% / 79.3%` · `AgentSmoke-50` `94.0%` recount (`50/50` loop-free) · `GPQA-Diamond` `51.0% → 59.1%` raw → `68.2%` rollback · `LiveCodeBench v6` `37.1% → 40.0%` · `LongBench-v2 (V100, n=10)` `4/10 → 6/10` · `BABILong-64K (V100)` `4/12 → 5/12` · `AIME-25` `10/30` (`33.3%`, hard ceiling).
 
-## Package Layout (`Hybrid FSL-1.1-Apache-2.0`)
+## Package Layout (`Non-Converting Free Local / Commercial Binary`)
 
 - **Readable Python files:** `invram_run/cli.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI, HTTP/SSE server, and confirm zero telemetry yourself.
 - **Compiled GPU engine:** `invram_run/_engine/` bundles precompiled native `.so` extensions (`manylinux_2_28_x86_64`, `GLIBC <= 2.14`) for NVIDIA `sm_70`–`sm_120`.

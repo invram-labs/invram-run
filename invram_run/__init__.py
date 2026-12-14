@@ -1,5 +1,5 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
-# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
 """`invram-run`: Free local single-GPU `.g8d` inference runner."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 # Prevent CUDA allocator fragmentation OOMs on physical 12 GB GPUs (must be set before `import torch`).
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 try:
     from invram_run._engine.serving.prefix_ring import (  # type: ignore

@@ -1,5 +1,5 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
-# Licensed under FSL-1.1-Apache-2.0 (see LICENSE).
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
 """`invram-run doctor`: Zero-telemetry local hardware, HugePage, & compiled kernel diagnostics."""
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ def run_doctor() -> Dict[str, Any]:
 
     return {
         "invram_run_version": _invram_ver,
-        "license": "FSL-1.1-Apache-2.0 (free single-GPU local inference, zero telemetry)",
+        "license": "Non-Converting Free Local / Commercial Binary (Patent Pending; zero telemetry — https://invram.ai)",
         "python": platform.python_version(),
         "platform": platform.platform(),
         "torch": torch.__version__,

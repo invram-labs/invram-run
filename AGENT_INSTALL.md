@@ -1,7 +1,9 @@
-# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.1`)
+# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.2`)
+
+License: **Non-Converting Free Local / Commercial Binary License** (**Patent Pending** — see [LICENSE](LICENSE); free for single-GPU local/personal/research/internal use; commercial inquiries: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 > **For Coding Agents (Claude Code, Cursor, Codex, Hermes, Antigravity, ChatGPT):**
-> Follow the steps below to inspect this machine, confirm the user's preferences, install `invram-run` (`v0.2.1`), download `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`v1.1`, single `12.01 GB` file, zero Engram sidecar), start the local OpenAI + Anthropic inference server, and verify it end-to-end. **Always ask the user their preferred options in Step 2 before downloading weights or starting the server.**
+> Follow the steps below to inspect this machine, confirm the user's preferences, install `invram-run` (`v0.2.2`), download `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (Zero-Engram Flagship `12.0 GB` single file, or Full-Engram Knowledge Pack `+10.6 GB` CPU-pinned), start the local OpenAI + Anthropic inference server, and verify it end-to-end. **Always ask the user their preferred options in Step 2 before downloading weights or starting the server.**
 
 ---
 
@@ -42,7 +44,7 @@ Before installing or launching the server, ask the user to confirm (or accept th
 
 ---
 
-## Step 3 — Install `invram-run` (`v0.2.1`) & Run `doctor`
+## Step 3 — Install `invram-run` (`v0.2.2`) & Run `doctor`
 
 Install inside a clean virtual environment (or the user's preferred Python 3.10–3.12 environment):
 

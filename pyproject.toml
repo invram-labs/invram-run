@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "invram-run"
-version = "0.2.1"
+version = "0.2.2"
 description = "Free local single-GPU .g8d inference runner (Gauss8D MoE, Native 4-bit 1M Tiered K4V4 KV, OpenAI + Anthropic SSE)"
 readme = "README.md"
-license = {text = "FSL-1.1-Apache-2.0"}
+license = {text = "InVRAM Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant)"}
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.2.0",
