@@ -1,4 +1,4 @@
-# `invram-run` Setup Guide (`v0.2.0`)
+# `invram-run` Setup Guide (`v0.2.1`)
 
 License: **Hybrid FSL-1.1-Apache-2.0** (free for single-GPU local, personal, research, and internal business use; converts to Apache-2.0 after 2 years; commercial inquiries & custom compression: `chris@cjworkspace.com`).
 
@@ -34,9 +34,9 @@ invram-run serve \
 <details>
 <summary>Flags & tuning options (--park ram, --loop-escape, --no-think, --prefill-keep)</summary>
 
-- **Zero-Engram auto-detect:** `v0.2.0` detects single-file `v1.1` checkpoints automatically (`10.81 GiB` VRAM / `2.65 GiB VmRSS` at boot; `--no-engram` forces it explicitly).
-- **`12 GB` vs. `16 GB+` GPUs:** Tiered `K4V4` KV activates automatically on `<= 14.5 GB` cards (`11.37 GiB` VRAM / `14.45 GiB VmHWM` at `~1M` on an RTX 3060); pure-VRAM KV activates automatically on `>= 16 GB` cards.
-- **`--park ram`:** Offloads weights to host RAM after `--park-idle-seconds` (default `300 s`, or via `POST /v1/invram/park`), dropping VRAM from `11.02 → 0.853 GiB` (`5.1–5.8 s`) and waking in `1.53 s` (`0.000 GiB` drift). Vision sits at `0 MiB` VRAM when idle.
+- **Zero-Engram auto-detect:** `v0.2.1` detects single-file `v1.1` checkpoints automatically (`10.84 GiB` VRAM / `2.66 GiB VmRSS` at boot; `--no-engram` forces it explicitly).
+- **`12 GB` vs. `16 GB+` GPUs:** Tiered `K4V4` KV activates automatically on `<= 14.5 GB` cards (`11.51 GiB` VRAM / `14.52 GiB VmHWM` at `~1M` on an RTX 3060); pure-VRAM KV activates automatically on `>= 16 GB` cards.
+- **`--park ram`:** Offloads weights to host RAM after `--park-idle-seconds` (default `300 s`, or via `POST /v1/invram/park`), dropping VRAM from `10.88 → 0.874 GiB` (`5.1–5.8 s`) and waking in `1.53 s` (`0.000 GiB` drift). Vision sits at `0 MiB` VRAM when idle.
 - **`--loop-escape rollback` (default when thinking is ON):** Catches runaway `<think>` loops (`--loop-cliff-tokens 4500`) and closes cleanly into the answer. Options: `off`, `soft`, `rollback`.
 - **`--no-think`:** Disables thinking by default (or send `chat_template_kwargs: {"enable_thinking": false}`, `reasoning_effort: "none"`, or Anthropic `thinking: {"type": "disabled"}` per request).
 - **`--prefill-keep 1.0` (default):** Exact full-MoE prefill. Pass `--prefill-keep 0.40` for faster sparse prefill.
@@ -118,16 +118,16 @@ export ANTHROPIC_AUTH_TOKEN=local-invram
 claude
 ```
 
-## 4. Real `RTX 3060 12 GB` Numbers (`v1.1` + `v0.2.0`)
+## 4. Real `RTX 3060 12 GB` Numbers (`v1.1` + `v0.2.1`)
 
-| Context (`prompt_tokens`) | Prefill (`tok/s`) | **512-Tok Decode** | `nvidia-smi` VRAM | Steady RAM (`VmRSS`) | Peak RAM (`VmHWM`) |
+| Context (`prompt_tokens`) | Prefill (`tok/s`) | **512-Tok Decode (`v0.2.1`)** | `nvidia-smi` VRAM | Steady RAM (`VmRSS`) | Peak RAM (`VmHWM`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`8K`** (`7,989`) | `1,188.9` | **`71.29 tok/s`** | `11.06 GiB` | `3.71 GiB` | `3.71 GiB` |
-| **`32K`** (`32,104`) | `1,032.2` | **`51.34 tok/s`** | `11.24 GiB` | `4.02 GiB` | `4.02 GiB` |
-| **`128K`** (`128,564`) | `892.7` | **`56.33 tok/s`** | `11.24 GiB` | `3.74 GiB` | `5.07 GiB` |
-| **`256K`** (`257,195`) | `760.4` | **`48.69 tok/s`** | `11.22 GiB` | `3.70 GiB` | `6.48 GiB` |
-| **`502K`** (`493,098`) | `639.1` | **`44.78 tok/s`** | `11.22 GiB` | `3.77 GiB` | `9.05 GiB` |
-| **`~1M`** (`986,316`) | `523.6` (`31.4 min`) | **`41.89 tok/s`** (`12.20 s`) | **`11.37 GiB`** | **`4.00 GiB`** | **`14.45 GiB`** |
+| **`8K`** (`7,989`) | `1,194.5` (`6.69 s`) | **`93.34 tok/s`** (`+31%`) | `11.15 GiB` | `3.65 GiB` | `3.65 GiB` |
+| **`32K`** (`32,104`) | `1,039.6` (`30.88 s`) | **`78.67 tok/s`** (`+53%`) | `11.35 GiB` | `3.86 GiB` | `3.86 GiB` |
+| **`128K`** (`128,564`) | `908.1` | **`84.54 tok/s`** (`+50%`) | `11.33 GiB` | `3.65 GiB` | `5.12 GiB` |
+| **`256K`** (`257,195`) | `774.9` | **`57.28 tok/s`** (`+18%`) | `11.31 GiB` | `3.70 GiB` | `6.50 GiB` |
+| **`502K`** (`493,098`) | `651.1` | **`59.11 tok/s`** (`+32%`) | `11.36 GiB` | `3.86 GiB` | `9.09 GiB` |
+| **`~1M`** (`986,316`) | `526.9` (`31.2 min`) | **`41.61 tok/s`** (`12.28 s`) | **`11.51 GiB`** | **`4.03 GiB`** | **`14.52 GiB`** |
 
-- **Short 5-workload decode (`3060`, `11.02 GiB` VRAM):** `config_edit` `135.2` · `json` `102.5` · `math` `96.2` · `code` `83.0` · `prose` `53.2 tok/s`.
+- **Short 5-workload decode (`3060`, `11.04 GiB` VRAM):** `config_edit` `134.8` · `json` `110.3` · `math` `95.6` · `code` `84.7` · `prose` `57.6 tok/s`.
 - **Quality (`v1.1`):** `WT2-8K` KLD `0.347` (`-39%`), Conf Flips `2.68%` (`-41%`) · Mid-Run Spec-Change Coding `20/21` (`95.2%`) · `MBPP-Exec` `81.67%` (beats BF16 `80.0%`) · `HumanEval / HE+` `87.2% / 79.3%` · `AgentSmoke-50` `94.0%` recount (`50/50` loop-free) · `GPQA-Diamond` `59.1%` raw → `68.2%` rollback · `LiveCodeBench v6` `37.1%` raw → `40.0%` rollback · `AIME-25` `10/30` (`33.3%`, hard ceiling).

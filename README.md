@@ -1,4 +1,4 @@
-# `invram-run` — Local Single-GPU Runner for `.g8d` Models (`v0.2.0`)
+# `invram-run` — Local Single-GPU Runner for `.g8d` Models (`v0.2.1`)
 
 License: **Hybrid FSL-1.1-Apache-2.0** (free for local, personal, research, and internal business single-GPU use; converts to Apache-2.0 after 2 years; commercial licensing & custom model compression: `chris@cjworkspace.com`).
 
@@ -77,14 +77,15 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's inside v0.2.0 (flags, --park ram, --loop-escape, Docker/WSL2)</summary>
+<summary>What's inside v0.2.1 (flags, --park ram, --loop-escape, Docker/WSL2)</summary>
 
+- **`v0.2.1` lossless speedups (`+31%` to `+53%` on `8K–502K`):** Faster long-context decode (`93.3 tok/s @ 8K`, `78.7 @ 32K`, `84.5 @ 128K`, `59.1 @ 502K`) on the same `12 GB` GPU with zero quality change.
 - **Single-file zero-Engram auto-detect:** Loads `v1.1` single-file `.g8d` checkpoints (`12.01 GB`) automatically; also works with legacy `--revision v1.0` Engram packs.
-- **`--park ram`:** Offloads weights into host RAM when idle (or via `POST /v1/invram/park`), dropping GPU VRAM from `11.02 → 0.853 GiB` (`5.1–5.8 s`) and waking in `1.53 s` (`0.000 GiB` drift across 2 cycles).
+- **`--park ram`:** Offloads weights into host RAM when idle (or via `POST /v1/invram/park`), dropping GPU VRAM from `10.88 → 0.874 GiB` (`5.1–5.8 s`) and waking in `1.53 s` (`0.000 GiB` drift across 2 cycles).
 - **`--loop-escape rollback`:** ON by default when thinking is enabled; breaks stalled `<think>` loops without turning thinking off (`GPQA-Diamond` `59.1% → 68.2%`, `0` truncations; `LiveCodeBench v6` `37.1% → 40.0%`, `82/82` closed).
 - **`--no-think`:** Turns thinking off by default (thinking is **ON** by default).
 - **`--prefill-keep 1.0` (default):** Exact full-MoE prefill; pass `--prefill-keep 0.40` for faster sparse prefill.
-- **CUDA support:** Precompiled kernels for NVIDIA `sm_70`–`sm_120` (V100 through RTX 5090), GPU-resident `INT4` sparse indexer, `0 MiB`-idle Vision, and native `K=4` MTP + `SAM` speculative decode.
+- **CUDA support:** Precompiled kernels for NVIDIA `sm_70`–`sm_120` (V100 through RTX 5090), GPU-resident `INT4` sparse indexer, `0 MiB`-idle Vision, and native MTP + `SAM` speculative decode.
 - **Docker / WSL2:**
   ```bash
   docker build -t invram-run:latest .
@@ -94,20 +95,20 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 
 </details>
 
-## Real `RTX 3060 12 GB` Numbers (`v1.1` + `v0.2.0`, Single `12.01 GB` File)
+## Real `RTX 3060 12 GB` Numbers (`v1.1` + `v0.2.1`, Single `12.01 GB` File)
 
-Sustained `512`-token Python code generation (`temp=0`, `MTP K=4 + SAM`, fresh process per context length):
+Sustained `512`-token Python code generation (`temp=0`, `invram-run v0.2.1`, fresh process per context length):
 
-| Context (`prompt_tokens`) | Prefill (`tok/s`) | **512-Tok Decode** | `nvidia-smi` VRAM | Steady RAM (`VmRSS`) | Peak RAM (`VmHWM`) |
+| Context (`prompt_tokens`) | Prefill (`tok/s`) | **512-Tok Decode (`v0.2.1`)** | `nvidia-smi` VRAM | Steady RAM (`VmRSS`) | Peak RAM (`VmHWM`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`8K`** (`7,989`) | `1,188.9` | **`71.29 tok/s`** | `11.06 GiB` | `3.71 GiB` | `3.71 GiB` |
-| **`32K`** (`32,104`) | `1,032.2` | **`51.34 tok/s`** | `11.24 GiB` | `4.02 GiB` | `4.02 GiB` |
-| **`128K`** (`128,564`) | `892.7` | **`56.33 tok/s`** | `11.24 GiB` | `3.74 GiB` | `5.07 GiB` |
-| **`256K`** (`257,195`) | `760.4` | **`48.69 tok/s`** | `11.22 GiB` | `3.70 GiB` | `6.48 GiB` |
-| **`502K`** (`493,098`) | `639.1` | **`44.78 tok/s`** | `11.22 GiB` | `3.77 GiB` | `9.05 GiB` |
-| **`~1M`** (`986,316`) | `523.6` (`31.4 min`) | **`41.89 tok/s`** (`12.20 s`) | **`11.37 GiB`** | **`4.00 GiB`** | **`14.45 GiB`** |
+| **`8K`** (`7,989`) | `1,194.5` (`6.69 s`) | **`93.34 tok/s`** (`+31%`) | `11.15 GiB` | `3.65 GiB` | `3.65 GiB` |
+| **`32K`** (`32,104`) | `1,039.6` (`30.88 s`) | **`78.67 tok/s`** (`+53%`) | `11.35 GiB` | `3.86 GiB` | `3.86 GiB` |
+| **`128K`** (`128,564`) | `908.1` | **`84.54 tok/s`** (`+50%`) | `11.33 GiB` | `3.65 GiB` | `5.12 GiB` |
+| **`256K`** (`257,195`) | `774.9` | **`57.28 tok/s`** (`+18%`) | `11.31 GiB` | `3.70 GiB` | `6.50 GiB` |
+| **`502K`** (`493,098`) | `651.1` | **`59.11 tok/s`** (`+32%`) | `11.36 GiB` | `3.86 GiB` | `9.09 GiB` |
+| **`~1M`** (`986,316`) | `526.9` (`31.2 min`) | **`41.61 tok/s`** (`12.28 s`) | **`11.51 GiB`** | **`4.03 GiB`** | **`14.52 GiB`** |
 
-- **Short 5-workload decode (`3060`, `11.02 GiB` VRAM):** `config_edit` `135.2` · `json` `102.5` · `math` `96.2` · `code` `83.0` · `prose` `53.2 tok/s`.
+- **Cold boot & short 5-workload decode (`3060`, `v0.2.1`):** Boots in `10.84 GiB` VRAM / `2.66 GiB` RAM · `config_edit` `134.8` · `json` `110.3` · `math` `95.6` · `code` `84.7` · `prose` `57.6 tok/s` (`11.04 GiB` VRAM).
 - **Quality (`v1.1`, raw JSONs in HF `receipts/v1.1/`):** `WT2-8K` KLD `0.347` (`-39%`), Conf Flips `2.68%` (`-41%`) · Mid-Run Spec-Change Coding (`33K–133K`) `20/21` (`95.2%`) · `MBPP-Exec` `81.67%` (beats BF16 `80.0%`) · `HumanEval / HE+` `87.2% / 79.3%` · `AgentSmoke-50` `94.0%` recount (`50/50` loop-free) · `GPQA-Diamond` `51.0% → 59.1%` raw → `68.2%` rollback · `LiveCodeBench v6` `37.1% → 40.0%` · `LongBench-v2 (V100, n=10)` `4/10 → 6/10` · `BABILong-64K (V100)` `4/12 → 5/12` · `AIME-25` `10/30` (`33.3%`, hard ceiling).
 
 ## Package Layout (`Hybrid FSL-1.1-Apache-2.0`)
@@ -119,6 +120,6 @@ Sustained `512`-token Python code generation (`temp=0`, `MTP K=4 + SAM`, fresh p
 
 Paste into **Hermes, Claude Code, Cursor, Codex, or ChatGPT**:
 
-> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.0`) and `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` on this machine. Ask me my preferred options before starting the server.
+> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.1`) and `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` on this machine. Ask me my preferred options before starting the server.
 
 More detail: [AGENT_INSTALL.md](AGENT_INSTALL.md) · [GUIDE.md](GUIDE.md) · [SKILL.md](SKILL.md).

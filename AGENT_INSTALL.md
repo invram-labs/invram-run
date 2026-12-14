@@ -1,7 +1,7 @@
-# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.0`)
+# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.1`)
 
 > **For Coding Agents (Claude Code, Cursor, Codex, Hermes, Antigravity, ChatGPT):**
-> Follow the steps below to inspect this machine, confirm the user's preferences, install `invram-run` (`v0.2.0`), download `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`v1.1`, single `12.01 GB` file, zero Engram sidecar), start the local OpenAI + Anthropic inference server, and verify it end-to-end. **Always ask the user their preferred options in Step 2 before downloading weights or starting the server.**
+> Follow the steps below to inspect this machine, confirm the user's preferences, install `invram-run` (`v0.2.1`), download `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`v1.1`, single `12.01 GB` file, zero Engram sidecar), start the local OpenAI + Anthropic inference server, and verify it end-to-end. **Always ask the user their preferred options in Step 2 before downloading weights or starting the server.**
 
 ---
 
@@ -20,7 +20,7 @@ df -h .
 Requirements:
 - **OS:** Linux x86_64 or Windows WSL2 (`glibc >= 2.28`, Ubuntu 20.04+/Debian 11+)
 - **Python:** `3.10`, `3.11`, or `3.12`
-- **GPU:** NVIDIA CUDA GPU (`sm_70`–`sm_120`), **`12 GB+` VRAM** (verified on physical `RTX 3060 12 GB` up to `~1M` context inside `11.37 GiB` VRAM & `14.45 GiB VmHWM` / `4.00 GiB VmRSS`, and pure-VRAM `1M` on `16 GB+` GPUs)
+- **GPU:** NVIDIA CUDA GPU (`sm_70`–`sm_120`), **`12 GB+` VRAM** (verified on physical `RTX 3060 12 GB` up to `~1M` context inside `11.51 GiB` VRAM & `14.52 GiB VmHWM` / `4.03 GiB VmRSS`, and pure-VRAM `1M` on `16 GB+` GPUs)
 - **Disk:** `~13 GB` free for `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`v1.1` single `12.01 GB` file, `0` Engram sidecar)
 
 ---
@@ -42,7 +42,7 @@ Before installing or launching the server, ask the user to confirm (or accept th
 
 ---
 
-## Step 3 — Install `invram-run` (`v0.2.0`) & Run `doctor`
+## Step 3 — Install `invram-run` (`v0.2.1`) & Run `doctor`
 
 Install inside a clean virtual environment (or the user's preferred Python 3.10–3.12 environment):
 
