@@ -1,72 +1,85 @@
-# `invram-run` Quickstart Guide (<60s Local Setup)
+# `invram-run` Quickstart Guide (`v0.2.0` — `<60s` Local Setup)
 
-License: **FSL-1.1-Apache-2.0** (free for single-GPU local inference; converts to Apache-2.0 after 2 years; commercial inquiries: `chris@cjworkspace.com`).
+License: **Hybrid FSL-1.1-Apache-2.0** (free for single-GPU local, personal, research, and internal business inference; converts to Apache-2.0 after 2 years; commercial inquiries & custom compression: `chris@cjworkspace.com`).
 
 ## 1. Install & Verify Hardware
 
 ```bash
-pip install invram-run
-invram-run doctor
+pip install -U invram-run && invram-run doctor
 ```
 
-`invram-run doctor` checks CUDA GPU compute capability (`sm_70`–`sm_120`), VRAM, Host DDR4 RAM, Transparent HugePages (THP), `transformers>=5.26.0` (`qwen4_moe`) support, compiled `.ecubin` availability, and prints the recommended memory tier.
+`invram-run doctor` checks CUDA GPU compute capability (`sm_70`–`sm_120`), VRAM, host RAM, Transparent HugePages (THP), `transformers>=5.26.0` (`qwen4_moe`) support, compiled engine availability, and prints the recommended memory tier.
 
-Download the Drop #1 checkpoint and inspect it safely (zero Python `pickle` / `torch.load`):
+Download the flagship `v1.1` single-file checkpoint (`12.01 GB`, zero Engram sidecar, zero Python `pickle` / `torch.load`) and inspect it safely:
 
 ```bash
-hf download invram-labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb
-invram-run inspect ./qwen4-12gb
+hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1m
+invram-run inspect ./qwen4-12gb-1m
 ```
+
+*(Need legacy `v1.0` with the Engram sidecar? Add `--revision v1.0` to `hf download`.)*
 
 ## 2. Serve a Local `.g8d` Model Pack
 
-### 12 GB VRAM + 16 GB Host RAM (e.g., Physical RTX 3060 12 GB)
+### `12 GB` VRAM + `16 GB` Host RAM (e.g., Physical `RTX 3060 12 GB`)
 
 ```bash
 invram-run serve \
-  --model ./qwen4-12gb \
+  --model ./qwen4-12gb-1m \
   --ram-budget auto \
-  --presence-penalty 1.0 \
+  --loop-escape rollback \
+  --park ram \
   --host 127.0.0.1 \
   --port 8088
 ```
 
-- `--ram-budget auto` pins hot INT4 Engram rows (`~1.5–2.5 GB`) in DDR4 and streams cold rows via async Layer-0 -> Layer-2 NVMe `pread` (pins full `10.5 GB` automatically on `64 GB+` RAM hosts).
-- **Native 4-bit Tiered `K4V4` KV** (`~0.18 GiB` Hot VRAM on 12 GB + `5.76 GB` Host RAM @ 1M; beats Alibaba's NVFP4 KV at 256K: `0.0639` vs `0.0835` KL) activates automatically on `<= 14.5 GB` GPUs so `1M` context fits inside `11.03 GiB` VRAM and `11.75 GiB` Host RAM!
+- **Zero-Engram Single-File Auto-Detect:** `v0.2.0` detects single-file `v1.1` `.g8d` checkpoints automatically (`10.81 GiB` VRAM / `2.65 GiB VmRSS` at cold boot; `--no-engram` forces zero-Engram mode explicitly). For legacy `v1.0` packs, `--ram-budget auto` pins hot `INT4` Engram rows and streams cold rows via async NVMe `pread`.
+- **Native `4-bit` Tiered `K4V4` KV + GPU-Resident `INT4` Sparse Indexer:** Activates automatically on `<= 14.5 GB` GPUs so `~1M` (`986K`) sustained decode fits inside `11.37 GiB` VRAM and `14.45 GiB VmHWM` (`4.00 GiB VmRSS`) on a physical `RTX 3060 12 GB`.
+- **`--park ram` (Idle GPU Parking):** Automatically offloads weights to host RAM after `--park-idle-seconds` (default `300 s`, or manually via `POST /v1/invram/park`), dropping VRAM from `11.02 → 0.853 GiB` (`5.1–5.8 s`) and waking back to `10.90 GiB` in `1.53 s` on the next request (`0.000 GiB` drift across 2 verified cycles). Vision sits at `0 MiB` VRAM when idle.
 
-### 16 GB–32 GB+ VRAM (e.g., RTX 4080 / 4090 / 5090)
+### `16 GB–32 GB+` VRAM (e.g., `RTX 4080 / 4090 / 5090 / PRO 6000`)
 
 ```bash
 invram-run serve \
-  --model ./qwen4-12gb \
+  --model ./qwen4-12gb-1m \
   --ram-budget auto \
-  --presence-penalty 1.0 \
+  --loop-escape rollback \
   --host 127.0.0.1 \
   --port 8088
 ```
 
-- Pure-VRAM Native 4-bit `K4V4` bypass activates automatically on `>= 16 GB` GPUs for flat decode latency from `4K` to `1M` (`203.1 tok/s` @ 1M on RTX 5090).
+- Pure-VRAM KV path activates automatically on `>= 16 GB` GPUs.
+
+### Loop-Escape & Thinking Controls (`--loop-escape`, `--no-think`, `--presence-penalty`)
+
+- **`--loop-escape rollback` (default when thinking is ON):** Detects stalled `<think>` repetition loops (`--loop-cliff-tokens 4500`, auto-scaled when `max_tokens < 6000`) and cleanly recovers into the final answer without turning thinking off (`GPQA-Diamond` `59.1% → 68.2%`, `0` truncations; `LiveCodeBench v6` `37.1% → 40.0%`, `82/82` closed). Options: `off`, `soft`, `rollback`.
+- **Disable thinking:** Pass `--no-think`, or per request via `chat_template_kwargs: {"enable_thinking": false}`, `reasoning_effort: "none"`, or Anthropic `thinking: {"type": "disabled"}`.
+- **Penalties:** OpenAI-standard `presence_penalty` (`[-2.0, 2.0]`) and `repetition_penalty` (`> 0.0`, default `1.0`) work per request or via `--presence-penalty` / `--repetition-penalty`.
 
 ### MoE Prefill Keep Ratio (`--prefill-keep`)
 
-- **Default (`--prefill-keep 1.0`):** 100% exact full-MoE prefill is ON by default (routes all prompt tokens through all top-k routed experts — best long-context needle recall).
-- **Optional Pocket-Coalesced MoE prefill (`--prefill-keep 0.40`):** opt in to route low-salience filler through the shared expert (zero tokens dropped from DeltaNet/QSA/KV):
+- **Default (`--prefill-keep 1.0`):** 100% exact full-MoE prefill is ON by default (routes all prompt tokens through all top-k routed experts — best long-context recall).
+- **Optional Sparse MoE Prefill (`--prefill-keep 0.40`):** Opt in to route low-salience filler through the shared expert (zero tokens dropped from DeltaNet/QSA/KV):
 
 ```bash
-invram-run serve --model ./qwen4-12gb --prefill-keep 0.40 --port 8088
+invram-run serve --model ./qwen4-12gb-1m --prefill-keep 0.40 --port 8088
 ```
 
-### Anti-Loop & Thinking Controls (`--presence-penalty`, `--repetition-penalty`, `--no-think`)
+## 3. Verified `v1.1` + `v0.2.0` Receipts (`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`)
 
-- OpenAI-standard `presence_penalty` (`[-2.0, 2.0]`) and `repetition_penalty` (`> 0.0`, default `1.0`) work per request on both `/v1/chat/completions` and `/v1/messages`, or as server defaults via `--presence-penalty 1.0` / `--repetition-penalty 1.05` (zero overhead when default; exact parity across `B=1` and `K=4` MTP decode).
-- Disable thinking by default with `--no-think`, or per request via `chat_template_kwargs: {"enable_thinking": false}`, `reasoning_effort: "none"`, or Anthropic `thinking: {"type": "disabled"}`.
+### Physical `RTX 3060 12 GB` Sustained `512`-Token Code Decode Curve (`8K → ~1M`)
 
-## 3. Verified Launch Receipts (`Qwen4-35B-A3B-Gauss8D-12GB-1M`)
+| Context (`prompt_tokens`) | Prefill (`tok/s`) | **512-Tok Decode** | `nvidia-smi` VRAM | `VmRSS` | `VmHWM` (Peak) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`8K`** (`7,989`) | `1,188.9` | **`71.29 tok/s`** | `11.06 GiB` | `3.71 GiB` | `3.71 GiB` |
+| **`32K`** (`32,104`) | `1,032.2` | **`51.34 tok/s`** | `11.24 GiB` | `4.02 GiB` | `4.02 GiB` |
+| **`128K`** (`128,564`) | `892.7` | **`56.33 tok/s`** | `11.24 GiB` | `3.74 GiB` | `5.07 GiB` |
+| **`256K`** (`257,195`) | `760.4` | **`48.69 tok/s`** | `11.22 GiB` | `3.70 GiB` | `6.48 GiB` |
+| **`502K`** (`493,098`) | `639.1` | **`44.78 tok/s`** | `11.22 GiB` | `3.77 GiB` | `9.05 GiB` |
+| **`~1M`** (`986,316`) | `523.6` (`31.4 min`) | **`41.89 tok/s`** (`12.20 s`) | **`11.37 GiB`** | **`4.00 GiB`** | **`14.45 GiB`** |
 
-| Hardware | Footprint @ 1M | Decode Speed | Prefill / Warm TTFT | Verified Quality |
-|---|---|---|---|---|
-| **RTX 3060 12 GB** (`11.68 GiB`) + 16 GB RAM | `10.25 GiB` weights · `11.03 GiB` VRAM / `11.75 GiB` RAM | `86.5 tok/s` FLAT @ 1M (`71–121 tok/s` MTP+SAM) | `993 tok/s` @ 32K · `458 ms` warm `PrefixHashRing` TTFT (`31.3x` faster than `14.4s` cold 16K repo) | MBPP-Exec `78.3%` (`89.9 tok/s` HTTP) · NoLiMa-32K `95%` vis / `100%` incl. think · AgentSmoke50 `90%/92%` · Claude Code `/v1/messages` 100% PASS |
-| **RTX 5090 32 GB** | `10.71 GiB` (B3 Race, `-1.53 GiB` vs ISTA `IQ2_S`) | `148–269 tok/s` (`203.1 tok/s` @ 1M; `149.5` vs `131.9 tok/s` ISTA `1.13x`) | `4,713–5,928 tok/s` cold prefill (`32K–514K`) | MBPP-Exec `80.0%` (ties `112.8 GB` BF16) · LCB v6 Easy `97.7%` (`79.2%` non-trunc) · GPQA-198 `52.5%` (`72.1%` non-trunc) · AIME25 `33.3%` (`58.8%` non-trunc) · NoLiMa-32K/128K `100%` |
+- **Short 5-Workload Decode (`3060`, `MTP K=4 + SAM`, `11.02 GiB` VRAM):** `config_edit` `135.2` · `json` `102.5` · `math` `96.2` · `code` `83.0` · `prose` `53.2 tok/s`.
+- **Quality & Coding (`v1.1`):** `WT2-8K` Full KLD `0.347` (`-39%`), Conf Flips `2.68%` (`-41%`) · Mid-Run Spec-Change Coding `20/21` (`95.2%`) · `MBPP-Exec` `81.67%` (beats BF16 `80.0%`) · `HumanEval / HE+` `87.2% / 79.3%` · `AgentSmoke-50` `94.0%` recount (`50/50` loop-free) · `GPQA-Diamond` `59.1%` raw → `68.2%` rollback · `LiveCodeBench v6` `37.1%` raw → `40.0%` rollback · `AIME-25` `10/30` (`33.3%`, honest ceiling).
 
 ## 4. Connect Coding Agents & Clients
 
@@ -87,7 +100,7 @@ export OPENAI_API_KEY=local-invram
 curl -s http://127.0.0.1:8088/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen4-12gb",
+    "model": "qwen4-12gb-1m",
     "messages": [{"role": "user", "content": "Reply with OK"}],
     "max_tokens": 32
   }'
@@ -98,10 +111,5 @@ curl -s http://127.0.0.1:8088/v1/chat/completions \
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8088
 export ANTHROPIC_AUTH_TOKEN=local-invram
+claude
 ```
-
-For interactive 1-link agent setup, see [AGENT_INSTALL.md](AGENT_INSTALL.md) and [SKILL.md](SKILL.md).
-
-## 5. Hybrid Security Transparency
-
-Top-level CLI, HTTP/SSE server, diagnostics, and tool/think parser (`invram_run/cli.py`, `invram_run/server.py`, `invram_run/doctor.py`, `invram_run/tool_parser.py`) ship as plain, readable Python source inside every wheel so you can audit all network and filesystem behavior directly. The runtime loader, prefix cache, and GPU inference math run inside stripped compiled extensions (`invram_run/_engine/*.so` + AOT inference kernels).
