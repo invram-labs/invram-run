@@ -133,7 +133,61 @@ curl -sf http://127.0.0.1:8088/v1/chat/completions \
 
 ---
 
-## Step 7 — Connect Your Coding Agent
+## Step 7 — Connect Your App or Coding Agent
+
+The server exposes **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`). Any non-empty API key works (e.g. `local-invram`), and the model ID defaults to the folder name (`qwen4-12gb-1m`, also listed at `GET /v1/models`).
+
+### Hermes Agent (Nous Research)
+
+Run `hermes model` → pick **Custom endpoint** → `http://127.0.0.1:8088/v1`, key `local-invram`, model `qwen4-12gb-1m`.
+Or write to `~/.hermes/config.yaml`:
+
+```yaml
+model:
+  default: "qwen4-12gb-1m"
+  provider: "local"
+  base_url: "http://127.0.0.1:8088/v1"
+
+providers:
+  local:
+    base_url: "http://127.0.0.1:8088/v1"
+    api_key: "local-invram"
+    transport: "chat_completions"
+```
+
+### Open WebUI / AnythingLLM / Local Chat UIs
+
+Add an **OpenAI-compatible connection**:
+- **URL:** `http://127.0.0.1:8088/v1`
+- **API Key:** `local-invram`
+- **Model:** auto-detected from `/v1/models` (`qwen4-12gb-1m`)
+
+### Cline / Roo Code / Continue / Cursor / OpenCode
+
+Select **OpenAI Compatible**:
+- **Base URL:** `http://127.0.0.1:8088/v1`
+- **API Key:** `local-invram`
+- **Model ID:** `qwen4-12gb-1m`
+
+### Aider
+
+```bash
+OPENAI_API_BASE=http://127.0.0.1:8088/v1 OPENAI_API_KEY=local-invram \
+  aider --model openai/qwen4-12gb-1m
+```
+
+### Python (`openai` SDK)
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8088/v1", api_key="local-invram")
+resp = client.chat.completions.create(
+    model="qwen4-12gb-1m",
+    messages=[{"role": "user", "content": "Reply with OK"}],
+)
+print(resp.choices[0].message.content)
+```
 
 ### Claude Code (Anthropic `/v1/messages` SSE + Tool Use)
 
@@ -141,17 +195,4 @@ curl -sf http://127.0.0.1:8088/v1/chat/completions \
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8088
 export ANTHROPIC_AUTH_TOKEN=local-invram
 claude
-```
-
-### Cursor (OpenAI-Compatible Custom Endpoint)
-
-- **Override OpenAI Base URL:** `http://127.0.0.1:8088/v1`
-- **API Key:** `local-invram`
-- **Model Name:** match the `id` returned by `curl -s http://127.0.0.1:8088/v1/models`
-
-### Codex / Hermes / Antigravity (OpenAI-Compatible `/v1/chat/completions`)
-
-```bash
-export OPENAI_BASE_URL=http://127.0.0.1:8088/v1
-export OPENAI_API_KEY=local-invram
 ```
