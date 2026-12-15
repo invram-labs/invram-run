@@ -29,6 +29,7 @@ from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
     MultiShardG8DStreamLoader,
     is_deepseek_v4_pack_path,
     resolve_deepseek_v4_engram_mode,
+    summarize_deepseek_v4_pack,
 )
 from invram_run._engine.serving.qwen4_loader import (  # type: ignore
     NativeQwen4Drop1Runtime,
@@ -146,6 +147,7 @@ class LocalInferenceState:
         engram_device: str = "cpu",
         park_mode: str = "none",
         park_idle_seconds: float = 300.0,
+        max_seq_len: int = 8192,
         load_native_weights: bool = True,
     ):
         if gear not in ("fast", "auto", "deep"):
@@ -164,6 +166,8 @@ class LocalInferenceState:
             raise ValueError(f"repetition_penalty must be > 0.0, got {repetition_penalty!r}")
         if int(loop_cliff_tokens) < 32:
             raise ValueError(f"loop_cliff_tokens must be >= 32, got {loop_cliff_tokens!r}")
+        if int(max_seq_len) < 256:
+            raise ValueError(f"max_seq_len must be >= 256, got {max_seq_len!r}")
         self.model_path = pathlib.Path(model_path) if model_path else None
         self.pack_dir: Optional[pathlib.Path] = None
         self.g8d_path: Optional[pathlib.Path] = None
@@ -174,6 +178,7 @@ class LocalInferenceState:
         self.upstream_url = upstream_url
         self.gear = gear
         self.ram_budget = str(ram_budget)
+        self.max_seq_len: int = int(max_seq_len)
         self.prefill_keep_ratio: float = float(prefill_keep_ratio) if prefill_keep_ratio is not None else 1.0
         self.presence_penalty: float = float(presence_penalty)
         self.repetition_penalty: float = float(repetition_penalty)
@@ -239,17 +244,48 @@ class LocalInferenceState:
                     )
                     self._generate_fn = self._native_runtime.generate_stream
             elif is_deepseek_v4_pack_path(self.model_path):
-                ds_loader = MultiShardG8DStreamLoader(self.model_path)
-                self.pack_format = "g8d-sharded"
-                self.pack_dir = ds_loader.pack_dir
-                self.g8d_meta = dict(ds_loader.metadata)
-                self.pack_info = ds_loader.summary()
+                ds_info = summarize_deepseek_v4_pack(self.model_path)
+                self.pack_format = str(ds_info.get("pack_format") or "g8d-sharded")
+                self.pack_dir = pathlib.Path(ds_info["pack_dir"])
+                self.pack_info = ds_info
+                if self.pack_format == "g8d-sharded":
+                    ds_loader = MultiShardG8DStreamLoader(self.model_path)
+                    self.g8d_meta = dict(ds_loader.metadata)
+                else:
+                    self.g8d_meta = {
+                        "format_version": ds_info.get("format_version", "vq1-maxcrush-v1"),
+                        "model_arch": ds_info.get("model_arch", "deepseek_v4_1_flash"),
+                        "publisher": ds_info.get("publisher", "InVRAM Labs"),
+                    }
                 self.engram_tier = resolve_deepseek_v4_engram_mode(
                     "none" if self.disable_engram else engram_tier
                 )
                 self.tablefree = self.engram_tier == "none"
                 if model_name == "invram-g8d-local":
                     self.model_name = self.pack_dir.name
+                if load_native_weights and self._generate_fn is None and self.upstream_url is None:
+                    from invram_run._engine.serving.deepseek_v4_fast_engine import (  # type: ignore
+                        DeepSeekV4ServingRuntime,
+                        load_v41_maxcrush_fast,
+                    )
+
+                    ds_model, ds_tok, ds_engine, ds_load_stats = load_v41_maxcrush_fast(
+                        self.pack_dir,
+                        engram_mode=self.engram_tier,
+                        max_seq_len=self.max_seq_len,
+                    )
+                    self._native_runtime = DeepSeekV4ServingRuntime(
+                        ds_model,
+                        ds_tok,
+                        ds_engine,
+                        ds_engine.dsv41_model,
+                        use_mtp=bool(ds_load_stats.get("mtp_layers_loaded", 0) > 0),
+                        model_id=self.model_name,
+                        default_enable_thinking=False,
+                        engram_mode=self.engram_tier,
+                        load_stats=ds_load_stats,
+                    )
+                    self._generate_fn = self._native_runtime.generate_stream_request
             else:
                 info = resolve_model_pack_paths(self.model_path)
                 self.pack_info = info
@@ -335,7 +371,10 @@ class LocalInferenceState:
 
     def generate_stream(self, oai_req: Dict[str, Any]) -> Tuple[Iterable[str], int, int]:
         if self._native_runtime is not None:
-            it, p_toks, max_new = self._native_runtime.generate_stream(oai_req)
+            if hasattr(self._native_runtime, "generate_stream_request"):
+                it, p_toks, max_new = self._native_runtime.generate_stream_request(oai_req)
+            else:
+                it, p_toks, max_new = self._native_runtime.generate_stream(oai_req)
 
             def _sync_stats_iter() -> Iterable[str]:
                 try:
@@ -421,6 +460,7 @@ def make_invram_run_server(
                         "model": state.model_name,
                         "gear": state.gear,
                         "ram_budget": state.ram_budget,
+                        "max_seq_len": state.max_seq_len,
                         "prefill_keep_ratio": state.prefill_keep_ratio,
                         "presence_penalty": state.presence_penalty,
                         "repetition_penalty": state.repetition_penalty,

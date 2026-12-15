@@ -41,6 +41,30 @@ ENGRAM_TIER_SPECS: Tuple[Dict[str, Any], ...] = (
     },
 )
 
+DEEPSEEK_V4_ENGRAM_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "ram",
+        "size_label": "+24.3 GB",
+        "extra_gb": 24.3,
+        "summary": "RAM-Pinned Engram (mmap + MADV_WILLNEED, 0 MiB VRAM, fastest 0.04 tok/s overhead)",
+        "ram_band": "64+ GB RAM hosts",
+    },
+    {
+        "id": "nvme",
+        "size_label": "+24.3 GB",
+        "extra_gb": 24.3,
+        "summary": "Direct NVMe Engram (mmap + MADV_RANDOM, 0 MiB VRAM, minimal host RAM)",
+        "ram_band": "16-48 GB RAM hosts with fast NVMe",
+    },
+    {
+        "id": "none",
+        "size_label": "0 MB",
+        "extra_gb": 0.0,
+        "summary": "Zero-Engram Bypass (skips 24.3 GB engram_*.mmap.bin download, 0 MiB VRAM, 0 GB RAM)",
+        "ram_band": "Minimal download / fast boot",
+    },
+)
+
 CLIENT_CHOICES: Tuple[Tuple[str, str], ...] = (
     ("claude-code", "Claude Code (Anthropic /v1/messages)"),
     ("hermes", "Hermes Agent (OpenAI /v1)"),
@@ -52,10 +76,41 @@ CLIENT_CHOICES: Tuple[Tuple[str, str], ...] = (
 )
 
 
+def is_deepseek_v4_hf_repo(
+    repo_id: str,
+    repo_files: Optional[Sequence[Dict[str, Any]]] = None,
+) -> bool:
+    """Return True if `repo_id` or its file tree corresponds to a DeepSeek-V4.1 Max Crush pack."""
+    low = str(repo_id or "").lower()
+    if any(tok in low for tok in ("deepseek_v4", "deepseek-v4", "deepseekv4", "1214")):
+        return True
+    if repo_files:
+        for item in repo_files:
+            if item.get("type") != "file":
+                continue
+            rpath = str(item.get("path", ""))
+            base = pathlib.Path(rpath).name.lower()
+            if (base.startswith("v41_maxcrush_layers_") and base.endswith(".safetensors")) or base in (
+                "codebooks_vq1.safetensors",
+                "deepseek_v4_manifest.json",
+            ):
+                return True
+    return False
+
+
 def recommend_engram_tier(host_ram_gb: float) -> str:
     """Dynamically recommend Zero-Engram Flagship (`none`) vs Full-Engram Knowledge Pack (`full`, 0 MiB VRAM)."""
     if host_ram_gb >= 31.0:
         return "full"
+    return "none"
+
+
+def recommend_deepseek_v4_engram_mode(host_ram_gb: float, free_disk_gb: float = 0.0) -> str:
+    """Dynamically recommend `ram`, `nvme`, or `none` (0 MiB VRAM) for DeepSeek-V4.1 Max Crush."""
+    if host_ram_gb >= 60.0 and (free_disk_gb <= 0.0 or free_disk_gb >= 115.0):
+        return "ram"
+    if free_disk_gb <= 0.0 or free_disk_gb >= 115.0:
+        return "nvme"
     return "none"
 
 
@@ -89,12 +144,28 @@ def _parse_sha256sums(text: str) -> Dict[str, str]:
         parts = s.split()
         if len(parts) >= 2 and len(parts[0]) == 64:
             fname = parts[-1].lstrip("*")
+            if fname.startswith("./"):
+                fname = fname[2:]
             out[fname] = parts[0].lower()
     return out
 
 
-def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -> List[Dict[str, Any]]:
-    """Select tier-matched .g8d + Qwen4 tokenizer/config files PLUS matching Engram sidecar files for `engram_tier`."""
+def _is_deepseek_v4_engram_file(rpath: str) -> bool:
+    low = rpath.lower().replace("\\", "/")
+    base = pathlib.Path(low).name
+    if low.startswith(("engram/", "engram_vq1/")):
+        return True
+    if base.startswith("engram_") and base.endswith((".mmap.bin", ".bin", ".meta.json", ".safetensors")):
+        return True
+    return False
+
+
+def _select_repo_files(
+    repo_files: Sequence[Dict[str, Any]],
+    engram_tier: str,
+    repo_id: str = "",
+) -> List[Dict[str, Any]]:
+    """Select tier-matched model pack + tokenizer/config files PLUS matching Engram sidecar files."""
     core_exact = {
         "config.json",
         "configuration.json",
@@ -115,10 +186,50 @@ def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -
         "video_preprocessor_config.json",
         "qwen4_detector.py",
         "cpro_manifest.json",
+        "deepseek_v4_manifest.json",
+        "sharded_manifest.json",
         "LICENSE",
         "SHA256SUMS",
         "SHA256SUMS.txt",
     }
+
+    if is_deepseek_v4_hf_repo(repo_id, repo_files):
+        eff_eng = str(engram_tier or "ram").strip().lower()
+        selected_ds: List[Dict[str, Any]] = []
+        for item in repo_files:
+            if item.get("type") != "file":
+                continue
+            rpath = str(item.get("path", "")).replace("\\", "/")
+            low = rpath.lower()
+            base = pathlib.Path(rpath).name
+            base_low = base.lower()
+
+            if _is_deepseek_v4_engram_file(rpath):
+                if eff_eng != "none":
+                    selected_ds.append(item)
+                continue
+
+            if low.startswith("inference/"):
+                selected_ds.append(item)
+                continue
+
+            if "/" in rpath:
+                continue
+
+            if base in core_exact:
+                selected_ds.append(item)
+                continue
+            if base_low.endswith(".g8d"):
+                selected_ds.append(item)
+                continue
+            if base_low.endswith(".safetensors") and (
+                base_low.startswith("v41_")
+                or base_low == "codebooks_vq1.safetensors"
+            ):
+                selected_ds.append(item)
+                continue
+        return selected_ds
+
     tier_prefixes = {
         "full": ("engram_full", "engram_int4", "engram_int8", "engram_"),
     }
@@ -166,7 +277,7 @@ def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -
 
 
 def _fetch_hf_tree(repo_id: str) -> List[Dict[str, Any]]:
-    url = f"https://huggingface.co/api/models/{repo_id}/tree/main"
+    url = f"https://huggingface.co/api/models/{repo_id}/tree/main?recursive=true"
     req = urllib.request.Request(url, headers={"User-Agent": f"invram-run/{INVRAM_RUN_VERSION}"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -204,11 +315,13 @@ def _download_and_verify_pack(
     repo_id: str,
     model_dir: pathlib.Path,
     engram_tier: str,
+    *,
+    prefetched_tree: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Download core v1.1.5 pack + selected Engram tier sidecar from HuggingFace and verify SHA-256."""
+    """Download model pack + selected Engram tier sidecar from HuggingFace and verify SHA-256."""
     model_dir.mkdir(parents=True, exist_ok=True)
-    tree = _fetch_hf_tree(repo_id)
-    files = _select_repo_files(tree, engram_tier)
+    tree = list(prefetched_tree) if prefetched_tree is not None else _fetch_hf_tree(repo_id)
+    files = _select_repo_files(tree, engram_tier, repo_id=repo_id)
     if not files:
         raise RuntimeError(f"No downloadable model files found in HF repo {repo_id!r}")
 
@@ -223,20 +336,21 @@ def _download_and_verify_pack(
     # Download SHA256SUMS first if present so we can verify every artifact against it too
     ordered = sorted(files, key=lambda x: (0 if "SHA256" in str(x.get("path", "")).upper() else 1, str(x.get("path", ""))))
     for item in ordered:
-        fname = str(item["path"])
+        fname = str(item["path"]).replace("\\", "/")
         dst = model_dir / fname
         lfs_sha = str((item.get("lfs") or {}).get("oid") or "").lower()
-        exp_sha = sha_map.get(fname) or (lfs_sha if len(lfs_sha) == 64 else "")
+        exp_sha = sha_map.get(fname) or sha_map.get(pathlib.Path(fname).name) or (lfs_sha if len(lfs_sha) == 64 else "")
         exp_size = int(item.get("size") or 0)
 
         need_dl = not dst.is_file()
         if not need_dl and exp_size > 0 and dst.stat().st_size != exp_size:
             need_dl = True
-        if not need_dl and exp_sha and fname.endswith((".g8d", ".bin", ".safetensors")):
+        if not need_dl and exp_sha and (fname in sha_map or fname.endswith((".g8d", ".bin", ".safetensors"))):
             if _sha256_file(dst) != exp_sha:
                 need_dl = True
 
         if need_dl:
+            dst.parent.mkdir(parents=True, exist_ok=True)
             if hf_hub_download is not None:
                 print(f"  [fetch] {fname} ({exp_size / 1e6:.1f} MB) via huggingface_hub ...", flush=True)
                 hf_hub_download(
@@ -250,9 +364,10 @@ def _download_and_verify_pack(
         else:
             print(f"  [cached] {fname} (already present)", flush=True)
 
-        if "SHA256" in fname.upper() and dst.is_file():
+        if "SHA256" in pathlib.Path(fname).name.upper() and dst.is_file():
             sha_map.update(_parse_sha256sums(dst.read_text(encoding="utf-8", errors="ignore")))
 
+        exp_sha = sha_map.get(fname) or sha_map.get(pathlib.Path(fname).name) or (lfs_sha if len(lfs_sha) == 64 else "")
         got_sha = ""
         if exp_sha or fname.endswith((".g8d", ".bin", ".safetensors")):
             print(f"  [sha256] verifying {fname} ...", end=" ", flush=True)
@@ -326,7 +441,28 @@ def build_serve_command(
     host: str,
     port: int,
     model_name: str = DEFAULT_MODEL_NAME,
+    is_deepseek_v4: bool = False,
+    max_seq_len: Optional[int] = None,
 ) -> List[str]:
+    if is_deepseek_v4:
+        cmd = [
+            "invram-run",
+            "serve",
+            "--model",
+            str(model_dir),
+            "--engram",
+            str(engram_tier),
+        ]
+        if model_name != DEFAULT_MODEL_NAME:
+            cmd.extend(["--model-name", str(model_name)])
+        if max_seq_len is not None and int(max_seq_len) != 8192:
+            cmd.extend(["--max-seq-len", str(int(max_seq_len))])
+        if host != "127.0.0.1":
+            cmd.extend(["--host", str(host)])
+        if int(port) != 8088:
+            cmd.extend(["--port", str(int(port))])
+        return cmd
+
     cmd = [
         "invram-run",
         "serve",
@@ -362,10 +498,18 @@ def run_setup_wizard(
     input_fn: Callable[[str], str] = input,
     doctor_fn: Callable[[], Dict[str, Any]] = run_doctor,
     download_fn: Callable[[str, pathlib.Path, str], Dict[str, Any]] = _download_and_verify_pack,
+    tree_fn: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Interactive + non-interactive (`--yes`) terminal setup wizard for `invram-run`."""
     non_interactive = bool(args.yes) or (not sys.stdin.isatty() and input_fn is input)
-    model_dir = pathlib.Path(args.model_dir).expanduser().resolve()
+    repo_id = str(getattr(args, "repo", DEFAULT_HF_REPO) or DEFAULT_HF_REPO)
+    raw_model_dir = getattr(args, "model_dir", None)
+    if raw_model_dir:
+        model_dir = pathlib.Path(raw_model_dir).expanduser().resolve()
+    else:
+        repo_leaf = repo_id.rstrip("/").split("/")[-1] or "Qwen4-35B-A3B-Gauss8D-12GB-1M"
+        model_dir = (pathlib.Path.home() / ".cache" / "invram" / "models" / repo_leaf).resolve()
+
     try:
         doc = doctor_fn()
     except Exception as exc:
@@ -381,8 +525,24 @@ def run_setup_wizard(
     )
     gpu_name = str(gpus[0]["name"]) if gpus else "No CUDA GPU detected"
     disk_gb = _free_disk_gb(model_dir)
-    rec_tier = recommend_engram_tier(host_ram_gb)
     ram_disp = f"{int(round(host_ram_gb))} GB" if host_ram_gb > 0 else "your"
+
+    prefetched_tree: Optional[List[Dict[str, Any]]] = None
+    is_dsv4 = is_deepseek_v4_hf_repo(repo_id)
+    if not is_dsv4 and tree_fn is not None:
+        try:
+            prefetched_tree = tree_fn(repo_id)
+            is_dsv4 = is_deepseek_v4_hf_repo(repo_id, prefetched_tree)
+        except Exception:
+            prefetched_tree = None
+    elif not is_dsv4 and not args.no_download and download_fn is _download_and_verify_pack and repo_id != DEFAULT_HF_REPO:
+        try:
+            prefetched_tree = _fetch_hf_tree(repo_id)
+            is_dsv4 = is_deepseek_v4_hf_repo(repo_id, prefetched_tree)
+        except Exception:
+            prefetched_tree = None
+
+    rec_tier = recommend_deepseek_v4_engram_mode(host_ram_gb, disk_gb) if is_dsv4 else recommend_engram_tier(host_ram_gb)
 
     def _p(msg: str = "") -> None:
         if not args.json:
@@ -394,30 +554,58 @@ def run_setup_wizard(
         for err in doc["engine"]["errors"]:
             _p(f"  [!] {err}")
 
-    # 1. Choose Knowledge Pack (`none` = Zero-Engram Flagship | `full` = Full-Engram Knowledge Pack)
+    # 1. Choose Knowledge / Engram Pack (0 MiB VRAM)
     req_engram = args.engram
-    if req_engram == "auto" or (req_engram is None and non_interactive):
-        chosen_engram = rec_tier
-    elif req_engram in ("none", "full"):
-        chosen_engram = req_engram
-    else:
-        _p("\nChoose Pack (--engram, CPU-pinned, 0 MiB VRAM):")
-        default_idx = 1
-        for i, spec in enumerate(ENGRAM_TIER_SPECS, start=1):
-            is_rec = spec["id"] == rec_tier
-            if is_rec:
-                default_idx = i
-            tag = f" (Recommended for your {ram_disp} RAM)" if is_rec else ""
-            _p(f"  [{i}] {spec['id']:<4} ({spec['size_label']:<8}) — {spec['summary']}{tag}")
-        raw = input_fn(f"Select [1-2] (default {default_idx} = {rec_tier}): ").strip().lower()
-        if not raw:
+    if is_dsv4:
+        if req_engram == "auto" or (req_engram is None and non_interactive):
             chosen_engram = rec_tier
-        elif raw in ("1", "2"):
-            chosen_engram = ENGRAM_TIER_SPECS[int(raw) - 1]["id"]
-        elif raw in ("none", "full"):
-            chosen_engram = raw
+        elif req_engram in ("ram", "nvme", "none"):
+            chosen_engram = req_engram
+        elif req_engram == "full":
+            chosen_engram = "ram"
         else:
+            _p("\nDeepSeek-V4.1 Engram Mode (--engram, 0 MiB VRAM):")
+            default_idx = 1
+            for i, spec in enumerate(DEEPSEEK_V4_ENGRAM_SPECS, start=1):
+                is_rec = spec["id"] == rec_tier
+                if is_rec:
+                    default_idx = i
+                tag = f" (Recommended for your {ram_disp} RAM)" if is_rec else ""
+                _p(f"  [{i}] {spec['id']:<4} ({spec['size_label']:<8}) — {spec['summary']}{tag}")
+            raw = input_fn(f"Select [1-3] (default {default_idx} = {rec_tier}): ").strip().lower()
+            if not raw:
+                chosen_engram = rec_tier
+            elif raw in ("1", "2", "3"):
+                chosen_engram = DEEPSEEK_V4_ENGRAM_SPECS[int(raw) - 1]["id"]
+            elif raw in ("ram", "nvme", "none"):
+                chosen_engram = raw
+            else:
+                chosen_engram = rec_tier
+    else:
+        if req_engram == "auto" or (req_engram is None and non_interactive):
             chosen_engram = rec_tier
+        elif req_engram in ("none", "full"):
+            chosen_engram = req_engram
+        elif req_engram in ("ram", "nvme"):
+            chosen_engram = "full"
+        else:
+            _p("\nChoose Pack (--engram, CPU-pinned, 0 MiB VRAM):")
+            default_idx = 1
+            for i, spec in enumerate(ENGRAM_TIER_SPECS, start=1):
+                is_rec = spec["id"] == rec_tier
+                if is_rec:
+                    default_idx = i
+                tag = f" (Recommended for your {ram_disp} RAM)" if is_rec else ""
+                _p(f"  [{i}] {spec['id']:<4} ({spec['size_label']:<8}) — {spec['summary']}{tag}")
+            raw = input_fn(f"Select [1-2] (default {default_idx} = {rec_tier}): ").strip().lower()
+            if not raw:
+                chosen_engram = rec_tier
+            elif raw in ("1", "2"):
+                chosen_engram = ENGRAM_TIER_SPECS[int(raw) - 1]["id"]
+            elif raw in ("none", "full"):
+                chosen_engram = raw
+            else:
+                chosen_engram = rec_tier
 
     # 2. Smart 1-line runtime toggles
     loop_escape = str(args.loop_escape or "rollback")
@@ -429,12 +617,13 @@ def run_setup_wizard(
     model_name = str(args.model_name or DEFAULT_MODEL_NAME)
 
     if not non_interactive:
-        ans_le = input_fn(f"\nAnti-loop thinking guard (--loop-escape {loop_escape}) [Y/n]: ").strip().lower()
-        if ans_le in ("n", "no", "off"):
-            loop_escape = "off"
-        ans_pk = input_fn(f"Idle GPU memory parking (--park {park_mode}, frees VRAM when idle) [Y/n]: ").strip().lower()
-        if ans_pk in ("n", "no", "none"):
-            park_mode = "none"
+        if not is_dsv4:
+            ans_loop = input_fn(f"\nAnti-loop thinking guard (--loop-escape {loop_escape}) [Y/n]: ").strip().lower()
+            if ans_loop in ("n", "no", "off"):
+                loop_escape = "off"
+            ans_pk = input_fn(f"Idle GPU memory parking (--park {park_mode}, frees VRAM when idle) [Y/n]: ").strip().lower()
+            if ans_pk in ("n", "no", "none"):
+                park_mode = "none"
         ans_port = input_fn(f"Server port [{port}]: ").strip()
         if ans_port.isdigit() and 1 <= int(ans_port) <= 65535:
             port = int(ans_port)
@@ -460,14 +649,21 @@ def run_setup_wizard(
             chosen_client = "claude-code"
 
     # 4. Disk check + Download & SHA-256 verify
-    tier_extra_gb = next((s["extra_gb"] for s in ENGRAM_TIER_SPECS if s["id"] == chosen_engram), 0.0)
-    est_need_gb = round(12.2 + tier_extra_gb, 1)
+    if is_dsv4:
+        tier_extra_gb = next((s["extra_gb"] for s in DEEPSEEK_V4_ENGRAM_SPECS if s["id"] == chosen_engram), 0.0)
+        est_need_gb = round(90.0 + tier_extra_gb, 1)
+    else:
+        tier_extra_gb = next((s["extra_gb"] for s in ENGRAM_TIER_SPECS if s["id"] == chosen_engram), 0.0)
+        est_need_gb = round(12.2 + tier_extra_gb, 1)
     download_info: Dict[str, Any] = {"skipped": bool(args.no_download), "files": []}
     if not args.no_download:
         if disk_gb > 0.0 and disk_gb < est_need_gb:
             _p(f"\n[!] Warning: ~{est_need_gb:.1f} GB needed, {disk_gb:.1f} GB free at {model_dir}.")
-        _p(f"\nDownloading & SHA-256 verifying {args.repo} (engram={chosen_engram}) -> {model_dir} ...")
-        download_info = download_fn(str(args.repo), model_dir, chosen_engram)
+        _p(f"\nDownloading & SHA-256 verifying {repo_id} (engram={chosen_engram}) -> {model_dir} ...")
+        if download_fn is _download_and_verify_pack and prefetched_tree is not None:
+            download_info = _download_and_verify_pack(repo_id, model_dir, chosen_engram, prefetched_tree=prefetched_tree)
+        else:
+            download_info = download_fn(repo_id, model_dir, chosen_engram)
 
     serve_cmd = build_serve_command(
         model_dir=model_dir,
@@ -479,6 +675,7 @@ def run_setup_wizard(
         host=host,
         port=port,
         model_name=model_name,
+        is_deepseek_v4=is_dsv4,
     )
     serve_cmd_str = " ".join(shlex.quote(c) for c in serve_cmd)
     client_snippet = format_client_snippet(chosen_client, host, port, model_name=model_name)
@@ -495,9 +692,10 @@ def run_setup_wizard(
             "recommended_engram": rec_tier,
         },
         "config": {
-            "repo": str(args.repo),
+            "repo": repo_id,
             "model_dir": str(model_dir),
             "model_name": model_name,
+            "is_deepseek_v4": is_dsv4,
             "engram": chosen_engram,
             "engram_device": engram_device,
             "loop_escape": loop_escape,
@@ -540,13 +738,12 @@ def run_setup_wizard(
 def _inspect_g8d(path: str) -> int:
     from invram_run._engine.serving.cpro_loader import is_cpro_pack_path, resolve_cpro_manifest  # type: ignore
     from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
-        MultiShardG8DStreamLoader,
         is_deepseek_v4_pack_path,
+        summarize_deepseek_v4_pack,
     )
 
     if is_deepseek_v4_pack_path(path):
-        loader = MultiShardG8DStreamLoader(path)
-        print(json.dumps(loader.summary(), indent=2))
+        print(json.dumps(summarize_deepseek_v4_pack(path), indent=2))
         return 0
 
     if is_cpro_pack_path(path):
@@ -634,15 +831,21 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
 
     p_set = sub.add_parser("setup", help="Interactive hardware-aware setup wizard (also supports --yes for agents)")
     p_set.add_argument("-y", "--yes", action="store_true", default=False, help="Non-interactive mode using smart hardware defaults")
-    p_set.add_argument("--engram", type=str, choices=("auto", "none", "full"), default=None, help="Knowledge pack: none (Zero-Engram Flagship) or full (Full-Engram Knowledge Pack, 0 MiB VRAM)")
+    p_set.add_argument(
+        "--engram",
+        type=str,
+        choices=("auto", "none", "full", "ram", "nvme"),
+        default=None,
+        help="0 MiB VRAM Engram mode (Qwen4: none|full; DeepSeek-V4.1: ram|nvme|none)",
+    )
     p_set.add_argument("--engram-device", type=str, choices=("cpu", "cuda"), default="cpu", help="Engram placement (default: cpu-pinned RAM; cuda optional on 16+ GB)")
     p_set.add_argument("--client", type=str, choices=tuple(c for c, _ in CLIENT_CHOICES), default=None, help="Client config snippet to print")
-    p_set.add_argument("--repo", type=str, default=DEFAULT_HF_REPO, help="HuggingFace model repo ID")
+    p_set.add_argument("--repo", "--model", dest="repo", type=str, default=DEFAULT_HF_REPO, help="HuggingFace model repo ID")
     p_set.add_argument(
         "--model-dir",
         type=str,
-        default=str(pathlib.Path.home() / ".cache" / "invram" / "models" / "Qwen4-35B-A3B-Gauss8D-12GB-1M"),
-        help="Target local directory for downloaded model pack",
+        default=None,
+        help="Target local directory for downloaded model pack (defaults to ~/.cache/invram/models/<repo-name>)",
     )
     p_set.add_argument("--model-name", type=str, default=DEFAULT_MODEL_NAME, help="Served model ID")
     p_set.add_argument("--loop-escape", type=str, choices=("off", "soft", "rollback"), default="rollback", help="Loop-escape default (default: rollback)")
@@ -742,6 +945,12 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         default=300.0,
         help="Auto-park to RAM after N idle seconds when --park ram is set (0 = manual /v1/invram/park only)",
     )
+    p_srv.add_argument(
+        "--max-seq-len",
+        type=int,
+        default=8192,
+        help="Maximum sequence length / KV cache budget (default: 8192)",
+    )
     p_srv.add_argument("--host", type=str, default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8088)
 
@@ -764,6 +973,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             parser.error(f"--repetition-penalty must be > 0.0, got {args.repetition_penalty}")
         if int(args.loop_cliff_tokens) < 32:
             parser.error(f"--loop-cliff-tokens must be >= 32, got {args.loop_cliff_tokens}")
+        if int(args.max_seq_len) < 256:
+            parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")
         eff_engram = "none" if bool(args.no_engram) else str(args.engram)
         if args.model and eff_engram == "auto" and sys.stdin.isatty():
             try:
@@ -772,7 +983,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
                 if is_deepseek_v4_pack_path(args.model):
                     print(
                         "\nDeepSeek-V4.1 Engram Mode (0 MiB VRAM):\n"
-                        "  [1] ram  — mmap + MADV_WILLNEED CPU-pinned RAM (~27.6-52.2 GB, fastest)\n"
+                        "  [1] ram  — mmap + MADV_WILLNEED CPU-pinned RAM (~24.3 GB, fastest)\n"
                         "  [2] nvme — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)\n"
                         "  [3] none — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)",
                         flush=True,
@@ -798,6 +1009,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             engram_device=str(args.engram_device),
             park_mode=args.park,
             park_idle_seconds=float(args.park_idle_seconds),
+            max_seq_len=int(args.max_seq_len),
         )
         srv = make_invram_run_server(args.host, args.port, state)
         pub = state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs"
