@@ -169,8 +169,8 @@ class LocalInferenceState:
             raise ValueError(f"loop_cliff_tokens must be >= 32, got {loop_cliff_tokens!r}")
         if int(max_seq_len) < 256:
             raise ValueError(f"max_seq_len must be >= 256, got {max_seq_len!r}")
-        if str(kv_cache_dtype).strip().lower() not in ("auto", "fp8", "bf16"):
-            raise ValueError(f"Unsupported kv_cache_dtype={kv_cache_dtype!r}; expected 'fp8' or 'bf16'")
+        if str(kv_cache_dtype).strip().lower() not in ("auto", "fp8", "fp4", "bf16"):
+            raise ValueError(f"Unsupported kv_cache_dtype={kv_cache_dtype!r}; expected 'fp8', 'fp4', or 'bf16'")
         self.model_path = pathlib.Path(model_path) if model_path else None
         self.pack_dir: Optional[pathlib.Path] = None
         self.g8d_path: Optional[pathlib.Path] = None

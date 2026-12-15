@@ -954,9 +954,9 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_srv.add_argument(
         "--kv-cache",
         type=str,
-        choices=("fp8", "bf16"),
+        choices=("fp8", "fp4", "bf16"),
         default="fp8",
-        help="MLA KV cache dtype for DeepSeek-V4.1 ('fp8': bit-exact ~1.65 GiB @ 1M default; 'bf16': ~3.13 GiB @ 1M)",
+        help="MLA KV cache dtype for DeepSeek-V4.1 ('fp8': bit-exact ~1.65 GiB @ 1M default; 'fp4': packed bit-exact ~0.87 GiB @ 1M; 'bf16': ~3.13 GiB @ 1M)",
     )
     p_srv.add_argument("--host", type=str, default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8088)
