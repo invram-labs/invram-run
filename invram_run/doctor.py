@@ -72,6 +72,13 @@ def _probe_engine() -> Dict[str, Any]:
         )
 
     try:
+        import safetensors  # type: ignore  # noqa: F401
+        info["safetensors_ok"] = True
+    except Exception as exc:
+        info["safetensors_ok"] = False
+        info["errors"].append(f"safetensors missing (required for dense .cpro packs; `pip install safetensors`): {exc}")
+
+    try:
         import invram_run._engine as _eng  # type: ignore
         import invram_run._engine.kernels._cuda_driver as drv  # type: ignore
 
@@ -84,6 +91,7 @@ def _probe_engine() -> Dict[str, Any]:
         for label, mod_name in (
             ("g8d_container", "invram_run._engine.format.g8d"),
             ("runtime_loader", "invram_run._engine.serving.qwen4_loader"),
+            ("cpro_dense_loader", "invram_run._engine.serving.cpro_loader"),
             ("prefix_cache", "invram_run._engine.serving.prefix_ring"),
             ("anthropic_shim", "invram_run._engine.serving.anthropic_shim"),
         ):

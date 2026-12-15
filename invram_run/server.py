@@ -20,6 +20,11 @@ from invram_run._engine.serving.prefix_ring import (  # type: ignore
     PrefixHashRing,
     normalize_messages_strip_think,
 )
+from invram_run._engine.serving.cpro_loader import (  # type: ignore
+    NativeDenseCproRuntime,
+    is_cpro_pack_path,
+    resolve_cpro_manifest,
+)
 from invram_run._engine.serving.qwen4_loader import (  # type: ignore
     NativeQwen4Drop1Runtime,
     resolve_model_pack_paths,
@@ -157,6 +162,8 @@ class LocalInferenceState:
         self.model_path = pathlib.Path(model_path) if model_path else None
         self.pack_dir: Optional[pathlib.Path] = None
         self.g8d_path: Optional[pathlib.Path] = None
+        self.pack_format: str = "none"
+        self.cpro_manifest: Dict[str, Any] = {}
         self.pack_info: Dict[str, Any] = {}
         self.model_name = model_name
         self.upstream_url = upstream_url
@@ -186,49 +193,87 @@ class LocalInferenceState:
         self.prefix_ring = PrefixHashRing(max_entries=64, block_size=prefix_block_size)
         self.g8d_meta: Dict[str, Any] = {}
         self._g8d_reader = None
-        self._native_runtime: Optional[NativeQwen4Drop1Runtime] = None
+        self._native_runtime: Any = None
         self._generate_fn = generate_fn
 
         if self.model_path is not None:
-            info = resolve_model_pack_paths(self.model_path)
-            self.pack_info = info
-            self.pack_dir = info["pack_dir"]
-            self.g8d_path = info["g8d_path"]
-            self.tablefree = bool(self.disable_engram or info.get("tablefree", False))
-            if info["has_g8d"]:
-                from invram_run._engine.format.g8d import open_g8d  # type: ignore
-
-                self._g8d_reader = open_g8d(self.g8d_path, verify_codebook=True, hugepages=True)
-                self.g8d_meta = dict(self._g8d_reader.metadata)
+            if is_cpro_pack_path(self.model_path):
+                cpro_dir, manifest = resolve_cpro_manifest(self.model_path)
+                self.pack_format = "cpro"
+                self.pack_dir = cpro_dir
+                self.cpro_manifest = manifest
+                self.tablefree = True
+                self.engram_tier = "none"
+                self.pack_info = {
+                    "pack_dir": cpro_dir,
+                    "format": "cpro",
+                    "has_g8d": False,
+                    "has_cpro": True,
+                    "has_config": (cpro_dir / "config.json").is_file(),
+                    "has_tokenizer": any(
+                        (cpro_dir / fn).is_file()
+                        for fn in ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json")
+                    ),
+                    "tablefree": True,
+                    "engram_tiers": [],
+                    "has_engram_int4": False,
+                    "has_vision": False,
+                    "has_mixed_experts": False,
+                }
                 if model_name == "invram-g8d-local":
-                    self.model_name = self.pack_dir.name if self.model_path.is_dir() else self.g8d_path.stem
-                if (
-                    load_native_weights
-                    and self._generate_fn is None
-                    and self.upstream_url is None
-                    and info["is_full_drop1_pack"]
-                    and self._g8d_reader.has_experts_slab()
-                ):
-                    self._native_runtime = NativeQwen4Drop1Runtime(
-                        pack_dir=self.pack_dir,
-                        g8d_path=self.g8d_path,
-                        ram_budget=self.ram_budget,
-                        gear=self.gear,
-                        prefill_keep_ratio=prefill_keep_ratio,
+                    self.model_name = cpro_dir.name
+                if load_native_weights and self._generate_fn is None and self.upstream_url is None:
+                    self._native_runtime = NativeDenseCproRuntime(
+                        cpro_dir=cpro_dir,
                         default_presence_penalty=self.presence_penalty,
                         default_repetition_penalty=self.repetition_penalty,
                         default_enable_thinking=self.enable_thinking,
                         default_loop_escape=self.loop_escape_mode,
                         default_loop_cliff_tokens=self.loop_cliff_tokens,
-                        disable_engram=self.disable_engram,
-                        engram_tier=self.engram_tier,
-                        engram_device=self.engram_device,
                         park_mode=self.park_mode,
                     )
-                    self.prefill_keep_ratio = float(self._native_runtime.prefill_keep_ratio)
-                    self.tablefree = bool(self._native_runtime.tablefree)
-                    self.engram_tier = str(getattr(self._native_runtime, "engram_tier", self.engram_tier))
                     self._generate_fn = self._native_runtime.generate_stream
+            else:
+                info = resolve_model_pack_paths(self.model_path)
+                self.pack_info = info
+                self.pack_dir = info["pack_dir"]
+                self.g8d_path = info["g8d_path"]
+                self.tablefree = bool(self.disable_engram or info.get("tablefree", False))
+                if info["has_g8d"]:
+                    from invram_run._engine.format.g8d import open_g8d  # type: ignore
+
+                    self.pack_format = "g8d"
+                    self._g8d_reader = open_g8d(self.g8d_path, verify_codebook=True, hugepages=True)
+                    self.g8d_meta = dict(self._g8d_reader.metadata)
+                    if model_name == "invram-g8d-local":
+                        self.model_name = self.pack_dir.name if self.model_path.is_dir() else self.g8d_path.stem
+                    if (
+                        load_native_weights
+                        and self._generate_fn is None
+                        and self.upstream_url is None
+                        and info["is_full_drop1_pack"]
+                        and self._g8d_reader.has_experts_slab()
+                    ):
+                        self._native_runtime = NativeQwen4Drop1Runtime(
+                            pack_dir=self.pack_dir,
+                            g8d_path=self.g8d_path,
+                            ram_budget=self.ram_budget,
+                            gear=self.gear,
+                            prefill_keep_ratio=prefill_keep_ratio,
+                            default_presence_penalty=self.presence_penalty,
+                            default_repetition_penalty=self.repetition_penalty,
+                            default_enable_thinking=self.enable_thinking,
+                            default_loop_escape=self.loop_escape_mode,
+                            default_loop_cliff_tokens=self.loop_cliff_tokens,
+                            disable_engram=self.disable_engram,
+                            engram_tier=self.engram_tier,
+                            engram_device=self.engram_device,
+                            park_mode=self.park_mode,
+                        )
+                        self.prefill_keep_ratio = float(self._native_runtime.prefill_keep_ratio)
+                        self.tablefree = bool(self._native_runtime.tablefree)
+                        self.engram_tier = str(getattr(self._native_runtime, "engram_tier", self.engram_tier))
+                        self._generate_fn = self._native_runtime.generate_stream
 
         if self.park_mode == "ram" and self.park_idle_seconds > 0.0 and self._native_runtime is not None:
             def _idle_park_loop() -> None:
@@ -354,7 +399,8 @@ def make_invram_run_server(
                     {
                         "status": "ok",
                         "engine": "invram-run",
-                        "publisher": state.g8d_meta.get("publisher", "InVRAM Labs"),
+                        "pack_format": state.pack_format,
+                        "publisher": state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs",
                         "model": state.model_name,
                         "gear": state.gear,
                         "ram_budget": state.ram_budget,
@@ -377,6 +423,8 @@ def make_invram_run_server(
                         "vision_available": bool(vis_st.get("available")),
                         "vision_vram_mb": float(vis_st.get("vision_vram_mb", 0.0)),
                         "g8d_loaded": bool(state.g8d_meta),
+                        "cpro_loaded": bool(state.cpro_manifest),
+                        "cpro_stats": rt.get_stats() if (rt is not None and hasattr(rt, "get_stats")) else None,
                         "pack_dir": str(state.pack_dir) if state.pack_dir else None,
                         "g8d_file": str(state.g8d_path) if state.g8d_path else None,
                         "engram_tier": state.engram_tier,

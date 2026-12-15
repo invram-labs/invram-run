@@ -100,6 +100,7 @@ def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -
         "configuration.json",
         "generation_config.json",
         "tokenizer.json",
+        "tokenizer.model",
         "tokenizer_config.json",
         "special_tokens_map.json",
         "vocab.json",
@@ -113,6 +114,7 @@ def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -
         "processor_config.json",
         "video_preprocessor_config.json",
         "qwen4_detector.py",
+        "cpro_manifest.json",
         "LICENSE",
         "SHA256SUMS",
         "SHA256SUMS.txt",
@@ -120,6 +122,10 @@ def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -
     tier_prefixes = {
         "full": ("engram_full", "engram_int4", "engram_int8", "engram_"),
     }
+    has_cpro_manifest = any(
+        item.get("type") == "file" and str(item.get("path", "")) == "cpro_manifest.json"
+        for item in repo_files
+    )
     selected: List[Dict[str, Any]] = []
     g8d_candidates: List[Dict[str, Any]] = []
     for item in repo_files:
@@ -130,6 +136,9 @@ def _select_repo_files(repo_files: Sequence[Dict[str, Any]], engram_tier: str) -
             continue
         low = rpath.lower()
         if rpath in core_exact:
+            selected.append(item)
+            continue
+        if has_cpro_manifest and low.endswith(".safetensors"):
             selected.append(item)
             continue
         if low.endswith(".g8d"):
@@ -223,7 +232,7 @@ def _download_and_verify_pack(
         need_dl = not dst.is_file()
         if not need_dl and exp_size > 0 and dst.stat().st_size != exp_size:
             need_dl = True
-        if not need_dl and exp_sha and fname.endswith((".g8d", ".bin")):
+        if not need_dl and exp_sha and fname.endswith((".g8d", ".bin", ".safetensors")):
             if _sha256_file(dst) != exp_sha:
                 need_dl = True
 
@@ -245,7 +254,7 @@ def _download_and_verify_pack(
             sha_map.update(_parse_sha256sums(dst.read_text(encoding="utf-8", errors="ignore")))
 
         got_sha = ""
-        if exp_sha or fname.endswith((".g8d", ".bin")):
+        if exp_sha or fname.endswith((".g8d", ".bin", ".safetensors")):
             print(f"  [sha256] verifying {fname} ...", end=" ", flush=True)
             got_sha = _sha256_file(dst)
             if exp_sha and got_sha != exp_sha:
@@ -529,6 +538,43 @@ def run_setup_wizard(
 
 
 def _inspect_g8d(path: str) -> int:
+    from invram_run._engine.serving.cpro_loader import is_cpro_pack_path, resolve_cpro_manifest  # type: ignore
+
+    if is_cpro_pack_path(path):
+        cpro_dir, manifest = resolve_cpro_manifest(path)
+        layers = manifest.get("layers") or {}
+        g2d_n = sum(1 for sp in layers.values() if str(sp.get("fmt", "")).lower() == "g2d256")
+        fp8_n = sum(1 for sp in layers.values() if str(sp.get("fmt", "")).lower() == "fp8")
+        w8_n = sum(1 for sp in layers.values() if str(sp.get("fmt", "")).lower() in ("int8", "w8a16"))
+        shards = sorted(set((manifest.get("weight_map") or {}).values()))
+        total_bytes = sum((cpro_dir / sf).stat().st_size for sf in shards if (cpro_dir / sf).is_file())
+        summary = {
+            "pack_dir": str(cpro_dir),
+            "manifest_file": str(cpro_dir / "cpro_manifest.json"),
+            "pack_format": "cpro",
+            "format_version": manifest.get("format", "GAUSS-v2-Dense"),
+            "source_model": manifest.get("source_model"),
+            "publisher": manifest.get("publisher", "InVRAM Labs"),
+            "kv_mode": manifest.get("kv_mode", "BF16"),
+            "tied_lm_head": bool(manifest.get("tied_lm_head", False)),
+            "g2d256_layers": g2d_n,
+            "fp8_layers": fp8_n,
+            "w8a16_layers": w8_n,
+            "total_quant_layers": len(layers),
+            "num_shards": len(shards),
+            "total_shard_bytes": total_bytes,
+            "bf16_gb": manifest.get("bf16_gb"),
+            "packed_gb": manifest.get("packed_gb") or round(total_bytes / 1e9, 3),
+            "compression_ratio": manifest.get("compression_ratio"),
+            "has_config": (cpro_dir / "config.json").is_file(),
+            "has_tokenizer": any(
+                (cpro_dir / fn).is_file()
+                for fn in ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json")
+            ),
+        }
+        print(json.dumps(summary, indent=2))
+        return 0
+
     from invram_run._engine.format.g8d import (  # type: ignore
         has_experts_slab_header,
         has_mixed_experts_header,
@@ -541,6 +587,7 @@ def _inspect_g8d(path: str) -> int:
     summary = {
         "pack_dir": str(info["pack_dir"]),
         "file": str(info["g8d_path"]),
+        "pack_format": "g8d",
         "format_version": meta.get("format_version", "g8d-v1"),
         "publisher": meta.get("publisher"),
         "data_offset": data_off,
@@ -728,10 +775,10 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             park_idle_seconds=float(args.park_idle_seconds),
         )
         srv = make_invram_run_server(args.host, args.port, state)
-        pub = state.g8d_meta.get("publisher", "InVRAM Labs")
+        pub = state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs"
         print(
             f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} (Free Local Binary, Patent Pending — https://invram.ai) ===\n"
-            f"[invram-run] Serving {state.model_name} (publisher={pub}) on http://{args.host}:{args.port}\n"
+            f"[invram-run] Serving {state.model_name} (format={state.pack_format}, publisher={pub}) on http://{args.host}:{args.port}\n"
             f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} prefill_keep={state.prefill_keep_ratio:.2f} "
             f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
             f"engram={state.engram_tier}({state.engram_device}) tablefree={state.tablefree} park={state.park_mode} "
