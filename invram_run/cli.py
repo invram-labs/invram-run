@@ -539,6 +539,15 @@ def run_setup_wizard(
 
 def _inspect_g8d(path: str) -> int:
     from invram_run._engine.serving.cpro_loader import is_cpro_pack_path, resolve_cpro_manifest  # type: ignore
+    from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
+        MultiShardG8DStreamLoader,
+        is_deepseek_v4_pack_path,
+    )
+
+    if is_deepseek_v4_pack_path(path):
+        loader = MultiShardG8DStreamLoader(path)
+        print(json.dumps(loader.summary(), indent=2))
+        return 0
 
     if is_cpro_pack_path(path):
         cpro_dir, manifest = resolve_cpro_manifest(path)
@@ -666,9 +675,9 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_srv.add_argument(
         "--engram",
         type=str,
-        choices=("auto", "none", "full"),
+        choices=("auto", "none", "full", "ram", "nvme"),
         default="auto",
-        help="CPU-pinned Engram knowledge pack (auto|none|full; 0 MiB VRAM by default)",
+        help="0 MiB VRAM Engram mode (Qwen4: auto|none|full; DeepSeek-V4.1: ram|nvme|none)",
     )
     p_srv.add_argument(
         "--engram-device",
@@ -756,6 +765,22 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         if int(args.loop_cliff_tokens) < 32:
             parser.error(f"--loop-cliff-tokens must be >= 32, got {args.loop_cliff_tokens}")
         eff_engram = "none" if bool(args.no_engram) else str(args.engram)
+        if args.model and eff_engram == "auto" and sys.stdin.isatty():
+            try:
+                from invram_run._engine.serving.deepseek_v4_loader import is_deepseek_v4_pack_path  # type: ignore
+
+                if is_deepseek_v4_pack_path(args.model):
+                    print(
+                        "\nDeepSeek-V4.1 Engram Mode (0 MiB VRAM):\n"
+                        "  [1] ram  — mmap + MADV_WILLNEED CPU-pinned RAM (~27.6-52.2 GB, fastest)\n"
+                        "  [2] nvme — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)\n"
+                        "  [3] none — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)",
+                        flush=True,
+                    )
+                    pick = input("Select Engram mode [1-3] (default 1 = ram): ").strip().lower()
+                    eff_engram = {"1": "ram", "ram": "ram", "2": "nvme", "nvme": "nvme", "3": "none", "none": "none"}.get(pick, "ram")
+            except Exception:
+                pass
         state = LocalInferenceState(
             model_path=args.model,
             model_name=args.model_name,

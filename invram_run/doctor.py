@@ -92,6 +92,7 @@ def _probe_engine() -> Dict[str, Any]:
             ("g8d_container", "invram_run._engine.format.g8d"),
             ("runtime_loader", "invram_run._engine.serving.qwen4_loader"),
             ("cpro_dense_loader", "invram_run._engine.serving.cpro_loader"),
+            ("deepseek_v4_loader", "invram_run._engine.serving.deepseek_v4_loader"),
             ("prefix_cache", "invram_run._engine.serving.prefix_ring"),
             ("anthropic_shim", "invram_run._engine.serving.anthropic_shim"),
         ):

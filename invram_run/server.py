@@ -25,6 +25,11 @@ from invram_run._engine.serving.cpro_loader import (  # type: ignore
     is_cpro_pack_path,
     resolve_cpro_manifest,
 )
+from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
+    MultiShardG8DStreamLoader,
+    is_deepseek_v4_pack_path,
+    resolve_deepseek_v4_engram_mode,
+)
 from invram_run._engine.serving.qwen4_loader import (  # type: ignore
     NativeQwen4Drop1Runtime,
     resolve_model_pack_paths,
@@ -147,8 +152,8 @@ class LocalInferenceState:
             raise ValueError(f"Unsupported gear={gear!r}; expected 'fast', 'auto', or 'deep'")
         if park_mode not in ("none", "ram"):
             raise ValueError(f"Unsupported park_mode={park_mode!r}; expected 'none' or 'ram'")
-        if str(engram_tier).strip().lower() not in ("auto", "none", "full", "off"):
-            raise ValueError(f"Unsupported engram_tier={engram_tier!r}; expected auto|none|full")
+        if str(engram_tier).strip().lower() not in ("auto", "none", "full", "off", "ram", "nvme"):
+            raise ValueError(f"Unsupported engram_tier={engram_tier!r}; expected auto|none|full|ram|nvme")
         if str(engram_device).strip().lower() not in ("cpu", "cuda"):
             raise ValueError(f"Unsupported engram_device={engram_device!r}; expected 'cpu' or 'cuda'")
         if prefill_keep_ratio is not None and not (0.0 < float(prefill_keep_ratio) <= 1.0):
@@ -233,6 +238,18 @@ class LocalInferenceState:
                         park_mode=self.park_mode,
                     )
                     self._generate_fn = self._native_runtime.generate_stream
+            elif is_deepseek_v4_pack_path(self.model_path):
+                ds_loader = MultiShardG8DStreamLoader(self.model_path)
+                self.pack_format = "g8d-sharded"
+                self.pack_dir = ds_loader.pack_dir
+                self.g8d_meta = dict(ds_loader.metadata)
+                self.pack_info = ds_loader.summary()
+                self.engram_tier = resolve_deepseek_v4_engram_mode(
+                    "none" if self.disable_engram else engram_tier
+                )
+                self.tablefree = self.engram_tier == "none"
+                if model_name == "invram-g8d-local":
+                    self.model_name = self.pack_dir.name
             else:
                 info = resolve_model_pack_paths(self.model_path)
                 self.pack_info = info
