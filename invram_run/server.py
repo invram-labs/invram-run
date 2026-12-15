@@ -148,6 +148,7 @@ class LocalInferenceState:
         park_mode: str = "none",
         park_idle_seconds: float = 300.0,
         max_seq_len: int = 8192,
+        kv_cache_dtype: str = "fp8",
         load_native_weights: bool = True,
     ):
         if gear not in ("fast", "auto", "deep"):
@@ -168,6 +169,8 @@ class LocalInferenceState:
             raise ValueError(f"loop_cliff_tokens must be >= 32, got {loop_cliff_tokens!r}")
         if int(max_seq_len) < 256:
             raise ValueError(f"max_seq_len must be >= 256, got {max_seq_len!r}")
+        if str(kv_cache_dtype).strip().lower() not in ("auto", "fp8", "bf16"):
+            raise ValueError(f"Unsupported kv_cache_dtype={kv_cache_dtype!r}; expected 'fp8' or 'bf16'")
         self.model_path = pathlib.Path(model_path) if model_path else None
         self.pack_dir: Optional[pathlib.Path] = None
         self.g8d_path: Optional[pathlib.Path] = None
@@ -179,6 +182,7 @@ class LocalInferenceState:
         self.gear = gear
         self.ram_budget = str(ram_budget)
         self.max_seq_len: int = int(max_seq_len)
+        self.kv_cache_dtype: str = "fp8" if str(kv_cache_dtype).strip().lower() == "auto" else str(kv_cache_dtype).strip().lower()
         self.prefill_keep_ratio: float = float(prefill_keep_ratio) if prefill_keep_ratio is not None else 1.0
         self.presence_penalty: float = float(presence_penalty)
         self.repetition_penalty: float = float(repetition_penalty)
@@ -273,6 +277,7 @@ class LocalInferenceState:
                         self.pack_dir,
                         engram_mode=self.engram_tier,
                         max_seq_len=self.max_seq_len,
+                        kv_cache_dtype=self.kv_cache_dtype,
                     )
                     self._native_runtime = DeepSeekV4ServingRuntime(
                         ds_model,
@@ -461,6 +466,7 @@ def make_invram_run_server(
                         "gear": state.gear,
                         "ram_budget": state.ram_budget,
                         "max_seq_len": state.max_seq_len,
+                        "kv_cache_dtype": state.kv_cache_dtype,
                         "prefill_keep_ratio": state.prefill_keep_ratio,
                         "presence_penalty": state.presence_penalty,
                         "repetition_penalty": state.repetition_penalty,

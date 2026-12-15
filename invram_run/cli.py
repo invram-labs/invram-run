@@ -951,6 +951,13 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         default=8192,
         help="Maximum sequence length / KV cache budget (default: 8192)",
     )
+    p_srv.add_argument(
+        "--kv-cache",
+        type=str,
+        choices=("fp8", "bf16"),
+        default="fp8",
+        help="MLA KV cache dtype for DeepSeek-V4.1 ('fp8': bit-exact ~1.65 GiB @ 1M default; 'bf16': ~3.13 GiB @ 1M)",
+    )
     p_srv.add_argument("--host", type=str, default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8088)
 
@@ -1010,6 +1017,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             park_mode=args.park,
             park_idle_seconds=float(args.park_idle_seconds),
             max_seq_len=int(args.max_seq_len),
+            kv_cache_dtype=str(args.kv_cache),
         )
         srv = make_invram_run_server(args.host, args.port, state)
         pub = state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs"
