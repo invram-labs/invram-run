@@ -1,4 +1,4 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.6`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.7`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -28,16 +28,13 @@ pip install -U invram-run && invram-run setup
 **1. `DeepSeek-V4.1-Flash-1214` (`1× 96 GB` GPU · FULL `1M` Context + `3× MTP`):**
 ```bash
 invram-run setup --model InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB
-# Note: in v0.2.4–v0.2.6, `serve` defaults to --max-seq-len 8192 unless overridden.
-# For full 1M (1,048,576) context matching our live demo, append --max-seq-len 1048576 --kv-cache fp4:
+# `v0.2.7+` defaults DeepSeek-V4.1 `setup`/`serve` to --max-seq-len 1048576 (1M) + --kv-cache fp4 (895 MiB):
 invram-run serve \
   --model ./deepseek-v41-maxcrush-96gb \
   --engram ram \
-  --max-seq-len 1048576 \
-  --kv-cache fp4 \
   --port 8088
 ```
-Verify `"max_seq_len": 1048576` and `"kv_cache_dtype": "fp4"` via `curl -sf http://127.0.0.1:8088/health` before benchmarking.
+Verify `"max_seq_len": 1048576` and `"kv_cache_dtype": "fp4"` via `curl -sf http://127.0.0.1:8088/health` before benchmarking (pass `--max-seq-len 8192` if you prefer `93.15 GiB` VRAM instead of `94.02 GiB`).
 
 **2. `Qwen4-35B-A3B` (`12 GB` GPU · `1M` Context):**
 ```bash
@@ -116,8 +113,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's new in v0.2.4–v0.2.6 (1M FP4 KV, Pascal sm_61, flags, Docker/WSL2)</summary>
+<summary>What's new in v0.2.4–v0.2.7 (1M default, FP4 KV, Pascal sm_61, flags, Docker/WSL2)</summary>
 
+- **`v0.2.7` Default `1M` (`1,048,576`) context for DeepSeek-V4.1:** `invram-run setup` and `invram-run serve` now automatically default `--max-seq-len 1048576` alongside `--kv-cache fp4` (`895 MiB` KV) whenever serving a DeepSeek-V4.1 pack (other models remain `8192`).
 - **`v0.2.6` Pascal (`sm_61` / Tesla P40) support:** Added `sm_61` compatibility alongside `sm_70–sm_120` (use `torch==2.6.0` `cu124`/`cu121` on Pascal since PyTorch `2.7+` dropped `sm_61`).
 - **`v0.2.5` 3-model hardware-aware `setup` wizard:** Automatically recommends `Qwen4-8GB-v1.2`, `Qwen4-12GB-1M`, or `DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` based on detected VRAM and verifies `SHA256SUMS` + `SHA256SUMS.sig` (`Ed25519`).
 - **`v0.2.4` Full `1M` (`1,048,576`) context + `3× MTP` on 1× `96 GB` GPU:** Default `--kv-cache fp4` packs bit-exact DeepSeek-V4.1 MLA KV latents into `895 MiB` at `1M` context (`94.02 GiB` total VRAM, `84–99.3 tok/s`).
@@ -154,6 +152,6 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 
 Paste into **Hermes, Claude Code, Cursor, Codex, or ChatGPT**:
 
-> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.6+`) and set up Qwen4-35B (8GB or 12GB-1M) or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
+> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.7+`) and set up Qwen4-35B (8GB or 12GB-1M) or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
 
 More detail: [AGENT_INSTALL.md](AGENT_INSTALL.md) · [GUIDE.md](GUIDE.md) · [SKILL.md](SKILL.md).

@@ -147,7 +147,7 @@ class LocalInferenceState:
         engram_device: str = "cpu",
         park_mode: str = "none",
         park_idle_seconds: float = 300.0,
-        max_seq_len: int = 8192,
+        max_seq_len: Optional[int] = None,
         kv_cache_dtype: str = "fp4",
         load_native_weights: bool = True,
     ):
@@ -167,7 +167,7 @@ class LocalInferenceState:
             raise ValueError(f"repetition_penalty must be > 0.0, got {repetition_penalty!r}")
         if int(loop_cliff_tokens) < 32:
             raise ValueError(f"loop_cliff_tokens must be >= 32, got {loop_cliff_tokens!r}")
-        if int(max_seq_len) < 256:
+        if max_seq_len is not None and int(max_seq_len) < 256:
             raise ValueError(f"max_seq_len must be >= 256, got {max_seq_len!r}")
         if str(kv_cache_dtype).strip().lower() not in ("auto", "fp8", "fp4", "bf16"):
             raise ValueError(f"Unsupported kv_cache_dtype={kv_cache_dtype!r}; expected 'fp8', 'fp4', or 'bf16'")
@@ -181,7 +181,7 @@ class LocalInferenceState:
         self.upstream_url = upstream_url
         self.gear = gear
         self.ram_budget = str(ram_budget)
-        self.max_seq_len: int = int(max_seq_len)
+        self.max_seq_len: int = int(max_seq_len) if max_seq_len is not None else 8192
         self.kv_cache_dtype: str = "fp4" if str(kv_cache_dtype).strip().lower() == "auto" else str(kv_cache_dtype).strip().lower()
         self.prefill_keep_ratio: float = float(prefill_keep_ratio) if prefill_keep_ratio is not None else 1.0
         self.presence_penalty: float = float(presence_penalty)
@@ -248,6 +248,8 @@ class LocalInferenceState:
                     )
                     self._generate_fn = self._native_runtime.generate_stream
             elif is_deepseek_v4_pack_path(self.model_path):
+                if max_seq_len is None:
+                    self.max_seq_len = 1048576
                 ds_info = summarize_deepseek_v4_pack(self.model_path)
                 self.pack_format = str(ds_info.get("pack_format") or "g8d-sharded")
                 self.pack_dir = pathlib.Path(ds_info["pack_dir"])

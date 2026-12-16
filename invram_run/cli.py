@@ -25,6 +25,8 @@ DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
 QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2"
 DEEPSEEK_V4_HF_REPO = "InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB"
 DEFAULT_MODEL_NAME = "invram-g8d-local"
+DEFAULT_MAX_SEQ_LEN = 8192
+DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN = 1048576
 
 MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
     {
@@ -547,7 +549,7 @@ def build_serve_command(
         ]
         if model_name != DEFAULT_MODEL_NAME:
             cmd.extend(["--model-name", str(model_name)])
-        if max_seq_len is not None and int(max_seq_len) != 8192:
+        if max_seq_len is not None and int(max_seq_len) != DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN:
             cmd.extend(["--max-seq-len", str(int(max_seq_len))])
         if host != "127.0.0.1":
             cmd.extend(["--host", str(host)])
@@ -804,6 +806,12 @@ def run_setup_wizard(
         else:
             download_info = download_fn(repo_id, model_dir, chosen_engram)
 
+    raw_max_seq_len = getattr(args, "max_seq_len", None)
+    eff_setup_max_seq_len = (
+        int(raw_max_seq_len)
+        if raw_max_seq_len is not None
+        else (DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN if is_dsv4 else DEFAULT_MAX_SEQ_LEN)
+    )
     serve_cmd = build_serve_command(
         model_dir=model_dir,
         engram_tier=chosen_engram,
@@ -815,6 +823,7 @@ def run_setup_wizard(
         port=port,
         model_name=model_name,
         is_deepseek_v4=is_dsv4,
+        max_seq_len=eff_setup_max_seq_len,
     )
     serve_cmd_str = " ".join(shlex.quote(c) for c in serve_cmd)
     client_snippet = format_client_snippet(chosen_client, host, port, model_name=model_name)
@@ -836,6 +845,7 @@ def run_setup_wizard(
             "model_dir": str(model_dir),
             "model_name": model_name,
             "is_deepseek_v4": is_dsv4,
+            "max_seq_len": eff_setup_max_seq_len,
             "engram": chosen_engram,
             "engram_device": engram_device,
             "loop_escape": loop_escape,
@@ -998,6 +1008,15 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_set.add_argument("--loop-escape", type=str, choices=("off", "soft", "rollback"), default="rollback", help="Loop-escape default (default: rollback)")
     p_set.add_argument("--park", type=str, choices=("none", "ram"), default="ram", help="Idle GPU park mode (default: ram)")
     p_set.add_argument("--ram-budget", type=str, default="auto", help="Host RAM budget (default: auto)")
+    p_set.add_argument(
+        "--max-seq-len",
+        type=int,
+        default=None,
+        help=(
+            f"Maximum sequence length / KV cache budget "
+            f"(default: {DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN} for DeepSeek-V4.1, {DEFAULT_MAX_SEQ_LEN} otherwise)"
+        ),
+    )
     p_set.add_argument("--host", type=str, default="127.0.0.1")
     p_set.add_argument("--port", type=int, default=8088)
     p_set.add_argument("--no-download", action="store_true", default=False, help="Skip downloading files (print plan & config only)")
@@ -1095,8 +1114,11 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_srv.add_argument(
         "--max-seq-len",
         type=int,
-        default=8192,
-        help="Maximum sequence length / KV cache budget (default: 8192)",
+        default=None,
+        help=(
+            f"Maximum sequence length / KV cache budget "
+            f"(default: {DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN} for DeepSeek-V4.1, {DEFAULT_MAX_SEQ_LEN} otherwise)"
+        ),
     )
     p_srv.add_argument(
         "--kv-cache",
@@ -1114,6 +1136,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "inspect":
         return _inspect_g8d(args.path)
     if args.cmd == "setup":
+        if args.max_seq_len is not None and int(args.max_seq_len) < 256:
+            parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")
         rc, _ = run_setup_wizard(args)
         return rc
     if args.cmd == "serve":
@@ -1127,25 +1151,32 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             parser.error(f"--repetition-penalty must be > 0.0, got {args.repetition_penalty}")
         if int(args.loop_cliff_tokens) < 32:
             parser.error(f"--loop-cliff-tokens must be >= 32, got {args.loop_cliff_tokens}")
-        if int(args.max_seq_len) < 256:
+        if args.max_seq_len is not None and int(args.max_seq_len) < 256:
             parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")
         eff_engram = "none" if bool(args.no_engram) else str(args.engram)
-        if args.model and eff_engram == "auto" and sys.stdin.isatty():
+        is_dsv4_serve = False
+        if args.model:
             try:
                 from invram_run._engine.serving.deepseek_v4_loader import is_deepseek_v4_pack_path  # type: ignore
 
-                if is_deepseek_v4_pack_path(args.model):
-                    print(
-                        "\nDeepSeek-V4.1 Engram Mode (0 MiB VRAM):\n"
-                        "  [1] ram  — mmap + MADV_WILLNEED CPU-pinned RAM (~24.3 GB, fastest)\n"
-                        "  [2] nvme — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)\n"
-                        "  [3] none — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)",
-                        flush=True,
-                    )
-                    pick = input("Select Engram mode [1-3] (default 1 = ram): ").strip().lower()
-                    eff_engram = {"1": "ram", "ram": "ram", "2": "nvme", "nvme": "nvme", "3": "none", "none": "none"}.get(pick, "ram")
+                is_dsv4_serve = bool(is_deepseek_v4_pack_path(args.model))
             except Exception:
-                pass
+                is_dsv4_serve = False
+        if is_dsv4_serve and eff_engram == "auto" and sys.stdin.isatty():
+            print(
+                "\nDeepSeek-V4.1 Engram Mode (0 MiB VRAM):\n"
+                "  [1] ram  — mmap + MADV_WILLNEED CPU-pinned RAM (~24.3 GB, fastest)\n"
+                "  [2] nvme — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)\n"
+                "  [3] none — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)",
+                flush=True,
+            )
+            pick = input("Select Engram mode [1-3] (default 1 = ram): ").strip().lower()
+            eff_engram = {"1": "ram", "ram": "ram", "2": "nvme", "nvme": "nvme", "3": "none", "none": "none"}.get(pick, "ram")
+        eff_max_seq_len = (
+            int(args.max_seq_len)
+            if args.max_seq_len is not None
+            else (DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN if is_dsv4_serve else DEFAULT_MAX_SEQ_LEN)
+        )
         state = LocalInferenceState(
             model_path=args.model,
             model_name=args.model_name,
@@ -1163,7 +1194,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             engram_device=str(args.engram_device),
             park_mode=args.park,
             park_idle_seconds=float(args.park_idle_seconds),
-            max_seq_len=int(args.max_seq_len),
+            max_seq_len=eff_max_seq_len,
             kv_cache_dtype=str(args.kv_cache),
         )
         srv = make_invram_run_server(args.host, args.port, state)
@@ -1171,7 +1202,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         print(
             f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} (Free Local Binary, Patent Pending — https://invram.ai) ===\n"
             f"[invram-run] Serving {state.model_name} (format={state.pack_format}, publisher={pub}) on http://{args.host}:{args.port}\n"
-            f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} prefill_keep={state.prefill_keep_ratio:.2f} "
+            f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} max_seq_len={state.max_seq_len} kv_cache={state.kv_cache_dtype} "
+            f"prefill_keep={state.prefill_keep_ratio:.2f} "
             f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
             f"engram={state.engram_tier}({state.engram_device}) tablefree={state.tablefree} park={state.park_mode} "
             f"presence_penalty={state.presence_penalty:.2f} repetition_penalty={state.repetition_penalty:.2f} | "

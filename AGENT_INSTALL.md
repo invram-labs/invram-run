@@ -1,9 +1,9 @@
-# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.6+`)
+# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.7+`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (**Patent Pending** — see [LICENSE](LICENSE); free for single-GPU local/personal/research/internal use; commercial inquiries: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 > **For Coding Agents (Claude Code, Cursor, Codex, Hermes, Antigravity, ChatGPT):**
-> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-v1.2` or `12GB-1M`)** and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.6+`), download and verify signed weights, start the local OpenAI + Anthropic inference server, and verify `/health` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
+> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-v1.2` or `12GB-1M`)** and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.7+`), download and verify signed weights, start the local OpenAI + Anthropic inference server, and verify `/health` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
 
 ---
 
@@ -41,8 +41,8 @@ Before installing or downloading weights, ask the user to choose (or accept the 
 2. **Model download directory** (default: `./invram-models/<model-slug>`)
 3. **Bind host & port** (default: `127.0.0.1:8088`)
 4. **Context length (DeepSeek-V4.1-Flash-1214):**
-   - **Full `1M` (`1,048,576`) context (Recommended on `96 GB` GPUs):** Pass `--max-seq-len 1048576 --kv-cache fp4` (`895 MiB` bit-exact FP4 MLA KV cache, `94.02 GiB` total VRAM).
-   - **Default `8K` (`8192`):** Used if `--max-seq-len` is omitted (`93.15 GiB` VRAM).
+   - **Full `1M` (`1,048,576`) context (Default in `v0.2.7+` on `96 GB` GPUs):** Automatically enabled with `--kv-cache fp4` (`895 MiB` bit-exact FP4 MLA KV cache, `94.02 GiB` total VRAM).
+   - **Compact `8K` (`8192`):** Optional override via `--max-seq-len 8192` (`93.15 GiB` VRAM).
 5. **Qwen4 desktop options:**
    - Thinking ON with `--loop-escape rollback` (default) vs `--no-think`
    - Idle GPU parking: `--park ram` (recommended on desktop `12 GB` GPUs) vs `--park none`
@@ -51,7 +51,7 @@ Before installing or downloading weights, ask the user to choose (or accept the 
 
 ---
 
-## Step 3 — Install `invram-run` (`v0.2.6+`) & Run `doctor`
+## Step 3 — Install `invram-run` (`v0.2.7+`) & Run `doctor`
 
 Install inside a clean virtual environment (Python `3.10`–`3.13`):
 
@@ -98,14 +98,12 @@ For `.g8d` packs (`Qwen4`), you can also run `invram-run inspect <pack_dir_or_fi
 ## Step 5 — Start the Local Inference Server
 
 ### DeepSeek-V4.1-Flash-1214 (`1× 96 GB` GPU — Full `1M` Context)
-> **Important for `v0.2.4–v0.2.6` testers:** The setup wizard's generated serve command defaults to `--max-seq-len 8192` unless overridden. Append `--max-seq-len 1048576 --kv-cache fp4` (and your chosen `--engram ram|nvme|none`) to match the full `1M`-context demo:
+> In `v0.2.7+`, `invram-run serve` automatically defaults to `--max-seq-len 1048576 --kv-cache fp4` (`895 MiB` KV) for DeepSeek-V4.1 packs. (If running `v0.2.4–v0.2.6`, pass `--max-seq-len 1048576 --kv-cache fp4` explicitly.)
 
 ```bash
 invram-run serve \
   --model ./deepseek-v41-maxcrush-96gb \
   --engram ram \
-  --max-seq-len 1048576 \
-  --kv-cache fp4 \
   --host 127.0.0.1 \
   --port 8088
 ```
@@ -129,7 +127,7 @@ invram-run serve \
   --port 8088
 ```
 
-Verified CLI flags (`v0.2.6`):
+Verified CLI flags (`v0.2.7`):
 ```text
 invram-run doctor [--json]
 invram-run inspect <pack_dir_or_model_g8d>
