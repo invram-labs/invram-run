@@ -22,7 +22,52 @@ from invram_run import __version__ as INVRAM_RUN_VERSION
 from invram_run.doctor import doctor_main, run_doctor
 
 DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
+QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2"
+DEEPSEEK_V4_HF_REPO = "InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB"
 DEFAULT_MODEL_NAME = "invram-g8d-local"
+
+MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "qwen4-8gb",
+        "repo": QWEN4_8GB_HF_REPO,
+        "label": "Qwen4-35B-A3B 8 GB v1.2 (7.98 GiB VRAM, 9.26 GB download)",
+        "vram_band": "8-12 GB GPUs",
+        "summary": "108.4 tok/s JSON / 96.2 Code on RTX 3060, 0 MB CPU Engram, 50/50 loop-free",
+        "base_disk_gb": 9.5,
+        "single_edition_no_engram": True,
+    },
+    {
+        "id": "qwen4-12gb",
+        "repo": DEFAULT_HF_REPO,
+        "label": "Qwen4-35B-A3B 12 GB v1.1.5 (10.76 GiB VRAM, 12.0 GB + optional 10.6 GB Engram)",
+        "vram_band": "12-80 GB GPUs",
+        "summary": "50/50 strict AgentSmoke-50, 58.1% GPQA-Diamond, 1M context",
+        "base_disk_gb": 12.2,
+        "single_edition_no_engram": False,
+    },
+    {
+        "id": "deepseek-v4.1",
+        "repo": DEEPSEEK_V4_HF_REPO,
+        "label": "DeepSeek-V4.1-Flash-1214 Max Crush 748B (91.5-94.0 GiB VRAM, ~91 GB + optional 24.3 GB Engram)",
+        "vram_band": "96 GB+ GPUs (e.g. RTX PRO 6000)",
+        "summary": "FULL 1M context (895 MiB FP4 KV) + 3x MTP, 84-99.3 tok/s, 85.98% HumanEval",
+        "base_disk_gb": 92.0,
+        "single_edition_no_engram": False,
+    },
+)
+
+MODEL_ALIASES: Dict[str, str] = {
+    "qwen4-8gb": QWEN4_8GB_HF_REPO,
+    "qwen4-8gb-v1.2": QWEN4_8GB_HF_REPO,
+    "8gb": QWEN4_8GB_HF_REPO,
+    "qwen4-12gb": DEFAULT_HF_REPO,
+    "qwen4-12gb-v1.1.5": DEFAULT_HF_REPO,
+    "12gb": DEFAULT_HF_REPO,
+    "deepseek-v4.1": DEEPSEEK_V4_HF_REPO,
+    "deepseek-v4": DEEPSEEK_V4_HF_REPO,
+    "1214": DEEPSEEK_V4_HF_REPO,
+    "96gb": DEEPSEEK_V4_HF_REPO,
+}
 
 ENGRAM_TIER_SPECS: Tuple[Dict[str, Any], ...] = (
     {
@@ -74,6 +119,47 @@ CLIENT_CHOICES: Tuple[Tuple[str, str], ...] = (
     ("cursor", "Cursor (Custom OpenAI Base URL)"),
     ("none", "Skip client snippet"),
 )
+
+
+def resolve_model_repo_alias(raw_repo: Optional[str]) -> Optional[str]:
+    """Expand short catalog aliases (`qwen4-8gb`, `qwen4-12gb`, `deepseek-v4.1`, `1214`) to HF repo IDs."""
+    if raw_repo is None:
+        return None
+    s = str(raw_repo).strip()
+    if not s:
+        return None
+    return MODEL_ALIASES.get(s.lower(), s)
+
+
+def recommend_model_repo(vram_gb: float, host_ram_gb: float = 0.0) -> str:
+    """Dynamically recommend the best InVRAM Labs public HF release for the detected GPU VRAM."""
+    if vram_gb >= 90.0:
+        return DEEPSEEK_V4_HF_REPO
+    if 0.0 < vram_gb < 11.2:
+        return QWEN4_8GB_HF_REPO
+    return DEFAULT_HF_REPO
+
+
+def is_single_edition_qwen4_hf_repo(
+    repo_id: str,
+    repo_files: Optional[Sequence[Dict[str, Any]]] = None,
+) -> bool:
+    """Return True if a Qwen4 repo ships a single self-contained Zero-Engram `.g8d` (e.g. `Qwen4-35B-A3B-8GB-v1.2`)."""
+    low = str(repo_id or "").lower().rstrip("/")
+    if low == QWEN4_8GB_HF_REPO.lower() or "8gb-v1.2" in low:
+        return True
+    if repo_files and not is_deepseek_v4_hf_repo(repo_id, repo_files):
+        has_engram = any(
+            item.get("type") == "file" and pathlib.Path(str(item.get("path", ""))).name.lower().startswith("engram_")
+            for item in repo_files
+        )
+        g8ds = [
+            item for item in repo_files
+            if item.get("type") == "file" and str(item.get("path", "")).lower().endswith(".g8d")
+        ]
+        if len(g8ds) == 1 and not has_engram:
+            return True
+    return False
 
 
 def is_deepseek_v4_hf_repo(
@@ -191,6 +277,8 @@ def _select_repo_files(
         "LICENSE",
         "SHA256SUMS",
         "SHA256SUMS.txt",
+        "SHA256SUMS.sig",
+        "INVRAM_RELEASE_SIGNING_KEY.pub",
     }
 
     if is_deepseek_v4_hf_repo(repo_id, repo_files):
@@ -209,7 +297,7 @@ def _select_repo_files(
                     selected_ds.append(item)
                 continue
 
-            if low.startswith("inference/"):
+            if low.startswith(("inference/", "encoding/")):
                 selected_ds.append(item)
                 continue
 
@@ -364,7 +452,11 @@ def _download_and_verify_pack(
         else:
             print(f"  [cached] {fname} (already present)", flush=True)
 
-        if "SHA256" in pathlib.Path(fname).name.upper() and dst.is_file():
+        if (
+            "SHA256" in pathlib.Path(fname).name.upper()
+            and not fname.lower().endswith(".sig")
+            and dst.is_file()
+        ):
             sha_map.update(_parse_sha256sums(dst.read_text(encoding="utf-8", errors="ignore")))
 
         exp_sha = sha_map.get(fname) or sha_map.get(pathlib.Path(fname).name) or (lfs_sha if len(lfs_sha) == 64 else "")
@@ -502,13 +594,8 @@ def run_setup_wizard(
 ) -> Tuple[int, Dict[str, Any]]:
     """Interactive + non-interactive (`--yes`) terminal setup wizard for `invram-run`."""
     non_interactive = bool(args.yes) or (not sys.stdin.isatty() and input_fn is input)
-    repo_id = str(getattr(args, "repo", DEFAULT_HF_REPO) or DEFAULT_HF_REPO)
+    explicit_repo = resolve_model_repo_alias(getattr(args, "repo", None))
     raw_model_dir = getattr(args, "model_dir", None)
-    if raw_model_dir:
-        model_dir = pathlib.Path(raw_model_dir).expanduser().resolve()
-    else:
-        repo_leaf = repo_id.rstrip("/").split("/")[-1] or "Qwen4-35B-A3B-Gauss8D-12GB-1M"
-        model_dir = (pathlib.Path.home() / ".cache" / "invram" / "models" / repo_leaf).resolve()
 
     try:
         doc = doctor_fn()
@@ -524,25 +611,11 @@ def run_setup_wizard(
         or 0.0
     )
     gpu_name = str(gpus[0]["name"]) if gpus else "No CUDA GPU detected"
-    disk_gb = _free_disk_gb(model_dir)
+    probe_dir = pathlib.Path(raw_model_dir).expanduser().resolve() if raw_model_dir else (pathlib.Path.home() / ".cache" / "invram" / "models").resolve()
+    disk_gb = _free_disk_gb(probe_dir)
     ram_disp = f"{int(round(host_ram_gb))} GB" if host_ram_gb > 0 else "your"
-
-    prefetched_tree: Optional[List[Dict[str, Any]]] = None
-    is_dsv4 = is_deepseek_v4_hf_repo(repo_id)
-    if not is_dsv4 and tree_fn is not None:
-        try:
-            prefetched_tree = tree_fn(repo_id)
-            is_dsv4 = is_deepseek_v4_hf_repo(repo_id, prefetched_tree)
-        except Exception:
-            prefetched_tree = None
-    elif not is_dsv4 and not args.no_download and download_fn is _download_and_verify_pack and repo_id != DEFAULT_HF_REPO:
-        try:
-            prefetched_tree = _fetch_hf_tree(repo_id)
-            is_dsv4 = is_deepseek_v4_hf_repo(repo_id, prefetched_tree)
-        except Exception:
-            prefetched_tree = None
-
-    rec_tier = recommend_deepseek_v4_engram_mode(host_ram_gb, disk_gb) if is_dsv4 else recommend_engram_tier(host_ram_gb)
+    vram_disp = f"{int(round(vram_gb))} GB" if vram_gb > 0 else "your"
+    rec_repo = recommend_model_repo(vram_gb, host_ram_gb)
 
     def _p(msg: str = "") -> None:
         if not args.json:
@@ -553,6 +626,67 @@ def run_setup_wizard(
     if doc.get("engine", {}).get("errors"):
         for err in doc["engine"]["errors"]:
             _p(f"  [!] {err}")
+
+    # 0. Choose Flagship Model Release (auto-recommended by detected GPU VRAM when --model/--repo is omitted)
+    if explicit_repo is not None:
+        repo_id = explicit_repo
+    elif non_interactive:
+        repo_id = rec_repo
+    else:
+        _p("\nChoose Model Release (--model, 100% True In-VRAM):")
+        default_m_idx = 1
+        for i, mspec in enumerate(MODEL_CATALOG, start=1):
+            is_rec = mspec["repo"] == rec_repo
+            if is_rec:
+                default_m_idx = i
+            tag = f" (Recommended for your {vram_disp} GPU)" if is_rec else ""
+            _p(f"  [{i}] {mspec['label']}{tag}")
+            _p(f"      {mspec['summary']} [{mspec['vram_band']}]")
+        raw_m = input_fn(f"Select model [1-{len(MODEL_CATALOG)}] (default {default_m_idx}): ").strip().lower()
+        if not raw_m:
+            repo_id = rec_repo
+        elif raw_m.isdigit() and 1 <= int(raw_m) <= len(MODEL_CATALOG):
+            repo_id = MODEL_CATALOG[int(raw_m) - 1]["repo"]
+        else:
+            repo_id = resolve_model_repo_alias(raw_m) or rec_repo
+
+    if raw_model_dir:
+        model_dir = pathlib.Path(raw_model_dir).expanduser().resolve()
+    else:
+        repo_leaf = repo_id.rstrip("/").split("/")[-1] or "Qwen4-35B-A3B-Gauss8D-12GB-1M"
+        model_dir = (pathlib.Path.home() / ".cache" / "invram" / "models" / repo_leaf).resolve()
+    disk_gb = _free_disk_gb(model_dir)
+
+    prefetched_tree: Optional[List[Dict[str, Any]]] = None
+    is_dsv4 = is_deepseek_v4_hf_repo(repo_id)
+    is_single_qwen8 = is_single_edition_qwen4_hf_repo(repo_id)
+    if not is_dsv4 and not is_single_qwen8 and tree_fn is not None:
+        try:
+            prefetched_tree = tree_fn(repo_id)
+            is_dsv4 = is_deepseek_v4_hf_repo(repo_id, prefetched_tree)
+            is_single_qwen8 = is_single_edition_qwen4_hf_repo(repo_id, prefetched_tree)
+        except Exception:
+            prefetched_tree = None
+    elif (
+        not is_dsv4
+        and not is_single_qwen8
+        and not args.no_download
+        and download_fn is _download_and_verify_pack
+        and repo_id != DEFAULT_HF_REPO
+    ):
+        try:
+            prefetched_tree = _fetch_hf_tree(repo_id)
+            is_dsv4 = is_deepseek_v4_hf_repo(repo_id, prefetched_tree)
+            is_single_qwen8 = is_single_edition_qwen4_hf_repo(repo_id, prefetched_tree)
+        except Exception:
+            prefetched_tree = None
+
+    if is_dsv4:
+        rec_tier = recommend_deepseek_v4_engram_mode(host_ram_gb, disk_gb)
+    elif is_single_qwen8:
+        rec_tier = "none"
+    else:
+        rec_tier = recommend_engram_tier(host_ram_gb)
 
     # 1. Choose Knowledge / Engram Pack (0 MiB VRAM)
     req_engram = args.engram
@@ -581,6 +715,9 @@ def run_setup_wizard(
                 chosen_engram = raw
             else:
                 chosen_engram = rec_tier
+    elif is_single_qwen8:
+        chosen_engram = "none"
+        _p("\nPack Mode: Self-contained single-file Zero-Engram (9.26 GB, 0 MB CPU RAM overhead).")
     else:
         if req_engram == "auto" or (req_engram is None and non_interactive):
             chosen_engram = rec_tier
@@ -651,7 +788,9 @@ def run_setup_wizard(
     # 4. Disk check + Download & SHA-256 verify
     if is_dsv4:
         tier_extra_gb = next((s["extra_gb"] for s in DEEPSEEK_V4_ENGRAM_SPECS if s["id"] == chosen_engram), 0.0)
-        est_need_gb = round(90.0 + tier_extra_gb, 1)
+        est_need_gb = round(92.0 + tier_extra_gb, 1)
+    elif is_single_qwen8:
+        est_need_gb = 9.5
     else:
         tier_extra_gb = next((s["extra_gb"] for s in ENGRAM_TIER_SPECS if s["id"] == chosen_engram), 0.0)
         est_need_gb = round(12.2 + tier_extra_gb, 1)
@@ -689,6 +828,7 @@ def run_setup_wizard(
             "vram_gb": vram_gb,
             "host_ram_gb": host_ram_gb,
             "free_disk_gb": disk_gb,
+            "recommended_repo": rec_repo,
             "recommended_engram": rec_tier,
         },
         "config": {
@@ -840,7 +980,14 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     )
     p_set.add_argument("--engram-device", type=str, choices=("cpu", "cuda"), default="cpu", help="Engram placement (default: cpu-pinned RAM; cuda optional on 16+ GB)")
     p_set.add_argument("--client", type=str, choices=tuple(c for c, _ in CLIENT_CHOICES), default=None, help="Client config snippet to print")
-    p_set.add_argument("--repo", "--model", dest="repo", type=str, default=DEFAULT_HF_REPO, help="HuggingFace model repo ID")
+    p_set.add_argument(
+        "--repo",
+        "--model",
+        dest="repo",
+        type=str,
+        default=None,
+        help="HuggingFace model repo ID or alias (qwen4-8gb, qwen4-12gb, deepseek-v4.1; omit for GPU-aware auto-recommendation)",
+    )
     p_set.add_argument(
         "--model-dir",
         type=str,
