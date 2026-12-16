@@ -123,7 +123,7 @@ def run_doctor() -> Dict[str, Any]:
             mem_gb = round(props.total_memory / 1e9, 2)
             if i == 0:
                 vram_gb = mem_gb
-                prefill_prec = "fp8" if cc >= 100 else ("int8" if cc >= 80 else "fp16")
+                prefill_prec = "fp8" if cc >= 100 else ("int8" if cc >= 80 else ("fp16" if cc >= 70 else "fp32"))
             gpus.append(
                 {
                     "index": i,
