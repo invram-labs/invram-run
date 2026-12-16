@@ -1,26 +1,44 @@
-# `invram-run` Setup Guide (`v0.2.2`)
+# `invram-run` Setup Guide (`v0.2.6`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for single-GPU local, personal, research, and internal use; **Patent Pending** — see [LICENSE](LICENSE); commercial inquiries & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 ## 1. Install & Check Your Hardware
 
 ```bash
+# Pascal / Tesla P40 (sm_61) only — PyTorch 2.7+ dropped sm_61:
+# pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+
 pip install -U invram-run && invram-run doctor
 ```
 
-`invram-run doctor` checks your NVIDIA GPU (`sm_70`–`sm_120`), VRAM, system RAM, HugePages, `transformers>=5.26.0`, and compiled engine, then prints the recommended settings.
+`invram-run doctor` checks your NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`), VRAM, system RAM, HugePages, and compiled engine, then prints the recommended settings.
 
-Download the `v1.1` single-file checkpoint (`12.01 GB`, zero Engram sidecar, zero Python `pickle`) and inspect it:
+Run the interactive setup wizard to pick the matching model pack and verify `SHA256SUMS` + `Ed25519` signatures automatically:
 
 ```bash
-hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1m
-invram-run inspect ./qwen4-12gb-1m
+invram-run setup
 ```
 
-*(Need the older `v1.0` pack with the Engram sidecar? Add `--revision v1.0` to `hf download`.)*
+Or target a specific model pack directly:
+- **DeepSeek-V4.1-Flash-1214 (`1× 96 GB` GPU, `748B` + `1M` ctx):** `invram-run setup --model InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB`
+- **Qwen4-35B-A3B (`12 GB` GPU, `1M` ctx, `50/50` strict AgentSmoke):** `invram-run setup --model InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`
+- **Qwen4-35B-A3B-8GB-v1.2 (`7.98 GiB`, `9.26 GB` single file, `108.4 tok/s`):** `hf download InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2 --local-dir ./qwen4-8gb-v1.2`
 
 ## 2. Start the Local Server
 
+### DeepSeek-V4.1-Flash-1214 (`1× 96 GB` GPU — Full `1M` Context + `3× MTP`)
+```bash
+# In v0.2.4–v0.2.6, append --max-seq-len 1048576 --kv-cache fp4 for full 1M context (default is 8192):
+invram-run serve \
+  --model ./deepseek-v41-maxcrush-96gb \
+  --engram ram \
+  --max-seq-len 1048576 \
+  --kv-cache fp4 \
+  --host 127.0.0.1 \
+  --port 8088
+```
+
+### Qwen4-35B-A3B (`12 GB` GPU — `1M` Context)
 ```bash
 invram-run serve \
   --model ./qwen4-12gb-1m \
@@ -31,30 +49,39 @@ invram-run serve \
   --port 8088
 ```
 
-<details>
-<summary>Flags & tuning options (--park ram, --loop-escape, --no-think, --prefill-keep)</summary>
+### Qwen4-35B-A3B-8GB-v1.2 (`7.98 GiB` VRAM — Single File)
+```bash
+invram-run serve \
+  --model ./qwen4-8gb-v1.2/Qwen4-35B-A3B-8GB-v1.2.g8d \
+  --host 127.0.0.1 \
+  --port 8088
+```
 
-- **Zero-Engram auto-detect:** `v0.2.1` detects single-file `v1.1` checkpoints automatically (`10.84 GiB` VRAM / `2.66 GiB VmRSS` at boot; `--no-engram` forces it explicitly).
-- **`12 GB` vs. `16 GB+` GPUs:** Tiered `K4V4` KV activates automatically on `<= 14.5 GB` cards (`11.51 GiB` VRAM / `14.52 GiB VmHWM` at `~1M` on an RTX 3060); pure-VRAM KV activates automatically on `>= 16 GB` cards.
-- **`--park ram`:** Offloads weights to host RAM after `--park-idle-seconds` (default `300 s`, or via `POST /v1/invram/park`), dropping VRAM from `10.88 → 0.874 GiB` (`5.1–5.8 s`) and waking in `1.53 s` (`0.000 GiB` drift). Vision sits at `0 MiB` VRAM when idle.
+<details>
+<summary>Flags & tuning options (--max-seq-len, --kv-cache, --engram, --park ram, --loop-escape, --no-think)</summary>
+
+- **`--max-seq-len` & `--kv-cache` (DeepSeek-V4.1):** `--kv-cache fp4` (default) packs bit-exact MLA KV into `895 MiB` at `1,048,576` (`1M`) context (`94.02 GiB` total VRAM with all `43` layers + `3× MTP`). Pass `--max-seq-len 1048576` explicitly in `v0.2.4–v0.2.6`.
+- **`--engram ram|nvme|none`:** `ram` keeps the `24.32 GiB` crushed DeepSeek Engram in host RAM (`0 MiB` VRAM, recommended on `>= 48 GB` RAM); `nvme` streams from NVMe if `< 48 GB` RAM; `none` runs pure GPU-only (`90.7 GiB`).
+- **`12 GB` vs. `16 GB+` GPUs (Qwen4):** Tiered KV activates automatically on `<= 14.5 GB` cards (`11.51 GiB` VRAM / `4.03 GiB` steady RAM at `~1M` on RTX 3060); pure-VRAM KV activates automatically on `>= 16 GB` cards.
+- **`--park ram`:** Offloads Qwen4 weights to host RAM after `--park-idle-seconds` (default `300 s`, or via `POST /v1/invram/park`), dropping VRAM from `10.88 → 0.874 GiB` and waking in `1.53 s`. Vision sits at `0 MiB` VRAM when idle.
 - **`--loop-escape rollback` (default when thinking is ON):** Catches runaway `<think>` loops (`--loop-cliff-tokens 4500`) and closes cleanly into the answer. Options: `off`, `soft`, `rollback`.
-- **`--no-think`:** Disables thinking by default (or send `chat_template_kwargs: {"enable_thinking": false}`, `reasoning_effort: "none"`, or Anthropic `thinking: {"type": "disabled"}` per request).
-- **`--prefill-keep 1.0` (default):** Exact full-MoE prefill. Pass `--prefill-keep 0.40` for faster sparse prefill.
+- **`--no-think`:** Disables thinking by default (or pass `chat_template_kwargs: {"enable_thinking": false}`, `reasoning_effort: "none"`, or Anthropic `thinking: {"type": "disabled"}` per request).
+- **`--prefill-keep 1.0` (default):** Exact full-MoE prefill. Pass `--prefill-keep 0.40` for faster sparse prefill on Qwen4.
 - **Penalties:** `--presence-penalty` (`[-2.0, 2.0]`) and `--repetition-penalty` (`> 0.0`, default `1.0`) work per request or as server defaults.
 
 </details>
 
 ## 3. Connect Your App or Agent
 
-Check that the server is up:
+Check that the server is up (and confirm `max_seq_len` / `kv_cache_dtype` before benchmarking):
 ```bash
 curl -s http://127.0.0.1:8088/health
 ```
 
-Your server exposes **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`). Any non-empty API key works (e.g. `local-invram`). Model ID defaults to the folder name (`qwen4-12gb-1m`).
+Your server exposes **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`). Any non-empty API key works (e.g. `local-invram`). Served model ID is listed at `GET /v1/models`.
 
 ### Hermes Agent (Nous Research)
-Run `hermes model` → pick **Custom endpoint** → enter `http://127.0.0.1:8088/v1`, key `local-invram`, model `qwen4-12gb-1m`.
+Run `hermes model` → pick **Custom endpoint** → enter `http://127.0.0.1:8088/v1`, key `local-invram`, and the model ID from `/v1/models`.
 
 Or put this in `~/.hermes/config.yaml`:
 ```yaml
@@ -74,13 +101,13 @@ providers:
 Add an **OpenAI-compatible connection**:
 - **URL:** `http://127.0.0.1:8088/v1`
 - **API Key:** `local-invram`
-- **Model:** auto-detected from `/v1/models` (`qwen4-12gb-1m`)
+- **Model:** auto-detected from `/v1/models`
 
 ### Cline / Roo Code / Continue / Cursor / OpenCode
 Pick **OpenAI Compatible** in settings:
 - **Base URL:** `http://127.0.0.1:8088/v1`
 - **API Key:** `local-invram`
-- **Model ID:** `qwen4-12gb-1m`
+- **Model ID:** listed at `/v1/models`
 
 ### Aider
 ```bash
@@ -118,16 +145,13 @@ export ANTHROPIC_AUTH_TOKEN=local-invram
 claude
 ```
 
-## 4. Real `RTX 3060 12 GB` Numbers (`v1.1` + `v0.2.1`)
+## 4. Verified Live Silicon Numbers
 
-| Context (`prompt_tokens`) | Prefill (`tok/s`) | **512-Tok Decode (`v0.2.1`)** | `nvidia-smi` VRAM | Steady RAM (`VmRSS`) | Peak RAM (`VmHWM`) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **`8K`** (`7,989`) | `1,194.5` (`6.69 s`) | **`93.34 tok/s`** (`+31%`) | `11.15 GiB` | `3.65 GiB` | `3.65 GiB` |
-| **`32K`** (`32,104`) | `1,039.6` (`30.88 s`) | **`78.67 tok/s`** (`+53%`) | `11.35 GiB` | `3.86 GiB` | `3.86 GiB` |
-| **`128K`** (`128,564`) | `908.1` | **`84.54 tok/s`** (`+50%`) | `11.33 GiB` | `3.65 GiB` | `5.12 GiB` |
-| **`256K`** (`257,195`) | `774.9` | **`57.28 tok/s`** (`+18%`) | `11.31 GiB` | `3.70 GiB` | `6.50 GiB` |
-| **`502K`** (`493,098`) | `651.1` | **`59.11 tok/s`** (`+32%`) | `11.36 GiB` | `3.86 GiB` | `9.09 GiB` |
-| **`~1M`** (`986,316`) | `526.9` (`31.2 min`) | **`41.61 tok/s`** (`12.28 s`) | **`11.51 GiB`** | **`4.03 GiB`** | **`14.52 GiB`** |
+### `DeepSeek-V4.1-Flash-1214` Max Crush (`1× 96 GB` RTX PRO 6000 · `v0.2.4+`, `--kv-cache fp4`)
+- **Full `1M` Context (`1,048,576`) + `3× MTP` (`43` L):** `94.02 GiB` VRAM (`895 MiB` FP4 KV) · `46.7 s` boot · **`84.0–96.3 tok/s`** (`108 ms` warm TTFT)
+- **`8K` Context + `3× MTP`:** `93.15 GiB` VRAM · **`81.6–99.3 tok/s`**
+- **0-shot Evals:** `85.98%` HumanEval · `81.67%` MBPP · `73.0%` MMLU-Pro · `87.0%` GSM8K · `59.0%` MATH-500 · `92.0%` AgentSmoke-50 recount (`50/50` loop-free) · `100%` 32K needle recall
 
-- **Short 5-workload decode (`3060`, `11.04 GiB` VRAM):** `config_edit` `134.8` · `json` `110.3` · `math` `95.6` · `code` `84.7` · `prose` `57.6 tok/s`.
-- **Quality (`v1.1`):** `WT2-8K` KLD `0.347` (`-39%`), Conf Flips `2.68%` (`-41%`) · Mid-Run Spec-Change Coding `20/21` (`95.2%`) · `MBPP-Exec` `81.67%` (beats BF16 `80.0%`) · `HumanEval / HE+` `87.2% / 79.3%` · `AgentSmoke-50` `94.0%` recount (`50/50` loop-free) · `GPQA-Diamond` `59.1%` raw → `68.2%` rollback · `LiveCodeBench v6` `37.1%` raw → `40.0%` rollback · `AIME-25` `10/30` (`33.3%`, hard ceiling).
+### `Qwen4-35B-A3B` (`1× 12 GB` Physical RTX 3060)
+- **`8GB-v1.2` (`7.98 GiB` VRAM, `9.26 GB` single file, `0 MB` RAM overhead):** **`108.4 tok/s`** JSON · **`96.2 tok/s`** Code · `1,298.6 tok/s` prefill · `50/50` loop-free (`38/40` non-diff AgentSmoke)
+- **`12GB-1M` (`v1.1.5`, `10.76 GiB` boot):** **`50/50` strict `AgentSmoke-50`** · **`58.1%` GPQA-Diamond** · `9.52` WT2-8K PPL · sustained `512`-tok decode `93.34 tok/s @ 8K` → `84.54 @ 128K` → `59.11 @ 502K` → **`41.61 tok/s @ ~1M (986K)`** (`11.51 GiB` VRAM, `4.03 GiB` steady RAM)
