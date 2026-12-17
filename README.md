@@ -1,4 +1,4 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.7`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.8`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
