@@ -1059,7 +1059,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         "--prefill-keep",
         type=float,
         default=None,
-        help="MoE prefill routed-token keep ratio in (0, 1] (default: 1.0 for 100%% exact full-MoE prefill; pass e.g. 0.40 for Pocket-Coalesced MoE prefill)",
+        help="MoE prefill routed-token keep ratio in (0, 1] (default: 1.0 for 100%% exact full-MoE prefill; pass e.g. 0.40 for fast sparse MoE prefill)",
     )
     p_srv.add_argument(
         "--presence-penalty",

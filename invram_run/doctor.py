@@ -184,7 +184,7 @@ def format_doctor_report(report: Dict[str, Any]) -> str:
         lines.append("GPU              : None detected (CUDA unavailable)")
     lines.extend(
         [
-            f"Prefill Kernel   : Pocket-Coalesced MoE ({report['recommended_prefill_precision'].upper()})",
+            f"Prefill Kernel   : Native MoE ({report['recommended_prefill_precision'].upper()})",
             f"Memory Profile   : {report['recommended_memory_tier']} -> {report['recommended_qwen4_35b_context']}",
             f"Compiled Engine  : present={report['engine']['compiled_engine_present']} | "
             f"ecubins={report['engine']['ecubin_count']} | "
