@@ -31,6 +31,11 @@ from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
     resolve_deepseek_v4_engram_mode,
     summarize_deepseek_v4_pack,
 )
+from invram_run._engine.serving.muse_glimmer_loader import (  # type: ignore
+    NativeMuseGlimmerRuntime,
+    is_muse_glimmer_pack_path,
+    summarize_muse_glimmer_pack,
+)
 from invram_run._engine.serving.qwen4_loader import (  # type: ignore
     NativeQwen4Drop1Runtime,
     resolve_model_pack_paths,
@@ -293,6 +298,35 @@ class LocalInferenceState:
                         load_stats=ds_load_stats,
                     )
                     self._generate_fn = self._native_runtime.generate_stream_request
+            elif is_muse_glimmer_pack_path(self.model_path):
+                if max_seq_len is None:
+                    self.max_seq_len = 1048576
+                mg_info = summarize_muse_glimmer_pack(self.model_path)
+                self.pack_format = "g8d"
+                self.pack_dir = pathlib.Path(mg_info["pack_dir"])
+                self.g8d_path = pathlib.Path(mg_info["g8d_path"])
+                self.g8d_meta = dict(mg_info.get("metadata") or {})
+                self.pack_info = {
+                    "has_g8d": True,
+                    "has_config": True,
+                    "has_tokenizer": bool(mg_info.get("has_tokenizer", False)),
+                    "tablefree": True,
+                    "engram_tiers": [],
+                    "has_engram_int4": False,
+                    "has_vision": False,
+                    "has_mixed_experts": False,
+                    "has_drafter": bool(mg_info.get("has_drafter", False)),
+                }
+                if model_name == "invram-g8d-local":
+                    self.model_name = self.pack_dir.name if self.model_path.is_dir() else self.g8d_path.stem
+                if load_native_weights and self._generate_fn is None and self.upstream_url is None:
+                    self._native_runtime = NativeMuseGlimmerRuntime(
+                        model_path=self.g8d_path,
+                        use_k4v2=True,
+                        use_drafter=True,
+                        default_enable_thinking=self.enable_thinking,
+                    )
+                    self._generate_fn = self._native_runtime.generate_stream
             else:
                 info = resolve_model_pack_paths(self.model_path)
                 self.pack_info = info

@@ -23,6 +23,7 @@ from invram_run.doctor import doctor_main, run_doctor
 
 DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
 QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2"
+MUSE_GLIMMER_12GB_HF_REPO = "InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M"
 DEEPSEEK_V4_HF_REPO = "InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB"
 DEFAULT_MODEL_NAME = "invram-g8d-local"
 DEFAULT_MAX_SEQ_LEN = 8192
@@ -48,6 +49,15 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
         "single_edition_no_engram": False,
     },
     {
+        "id": "muse-glimmer-12gb",
+        "repo": MUSE_GLIMMER_12GB_HF_REPO,
+        "label": "Muse-Glimmer-1.5-30B 12 GB 1M (8.85 GiB weights w/ DFlash-2, 11.9 GB single .g8d)",
+        "vram_band": "12-80 GB GPUs",
+        "summary": "30B Dense + embedded lossless DFlash-2 drafter, 1M context in 12 GB, 98% GSM8K / 90% HumanEval / 20/20 Tools",
+        "base_disk_gb": 12.0,
+        "single_edition_no_engram": True,
+    },
+    {
         "id": "deepseek-v4.1",
         "repo": DEEPSEEK_V4_HF_REPO,
         "label": "DeepSeek-V4.1-Flash-1214 Max Crush 748B (91.5-94.0 GiB VRAM, ~91 GB + optional 24.3 GB Engram)",
@@ -65,6 +75,10 @@ MODEL_ALIASES: Dict[str, str] = {
     "qwen4-12gb": DEFAULT_HF_REPO,
     "qwen4-12gb-v1.1.5": DEFAULT_HF_REPO,
     "12gb": DEFAULT_HF_REPO,
+    "muse-glimmer-12gb": MUSE_GLIMMER_12GB_HF_REPO,
+    "glimmer-12gb": MUSE_GLIMMER_12GB_HF_REPO,
+    "glimmer": MUSE_GLIMMER_12GB_HF_REPO,
+    "muse-glimmer": MUSE_GLIMMER_12GB_HF_REPO,
     "deepseek-v4.1": DEEPSEEK_V4_HF_REPO,
     "deepseek-v4": DEEPSEEK_V4_HF_REPO,
     "1214": DEEPSEEK_V4_HF_REPO,
@@ -950,7 +964,6 @@ def _inspect_g8d(path: str) -> int:
         "codebook_sha256": meta.get("codebook_sha256"),
         "has_codebook_bank": "__codebook__/cb_bank" in specs,
         "has_vq1_codebooks": any(k.startswith("__codebook__/vq1_") for k in specs),
-        "has_err_hwy_1h": isinstance(meta.get("err_hwy_1h"), dict),
         "has_experts_slab": has_experts_slab_header(meta, specs),
         "has_mixed_experts": has_mixed_experts_header(meta, specs),
         "engram_tiers": info.get("engram_tiers", []),
