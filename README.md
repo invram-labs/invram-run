@@ -1,13 +1,14 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.9`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.10`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
-Run frontier MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Qwen4-35B-A3B` in `8–12 GB` VRAM up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
+Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Muse-Glimmer-1.5-30B` (Dense 30B + 1M context + on-demand Image & Video vision) and `Qwen4-35B-A3B` in `8–12 GB` VRAM up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
 
 ## Supported Single-GPU Releases
 
 | Model Pack | GPU VRAM | Target Hardware | Highlights |
 | :--- | :---: | :--- | :--- |
+| **[`InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M`](https://huggingface.co/InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M)** | **`9.17–11.30 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `30B` + `1M` context (`FP4` KV) + `DFlash-2` + optional `0 MiB`-idle Image & Video vision · `33–46 tok/s` on RTX 3060 `12GB` |
 | **[`InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB`](https://huggingface.co/InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB)** | **`91.5–94.0 GiB`** | `1× 96 GB` GPU (`RTX PRO 6000`) | All `552B` MoE experts + `3× MTP` + **FULL `1M` context (`895 MiB` FP4 KV)** · `84–99.3 tok/s` (`96.3 tok/s` live clip) · `85.98%` HumanEval |
 | **[`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M)** (`v1.1.5`) | **`10.76 GiB`** | `12–16 GB` GPUs (`RTX 3060 / 4070 / V100 / P40`) | `50/50` strict `AgentSmoke-50` · `58.1%` GPQA-Diamond · **FULL `1M` context in `12 GB` VRAM** (`41.6–93.3 tok/s` on RTX 3060) |
 | **[`InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2)** | **`7.98 GiB`** | `12 GB` GPUs (`~4 GiB` headroom) / `8 GB` headless | `9.26 GB` single file, `0 MB` CPU RAM overhead · **`108.4 tok/s`** JSON / `96.2 tok/s` Code (`RTX 3060`) |

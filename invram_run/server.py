@@ -313,7 +313,7 @@ class LocalInferenceState:
                     "tablefree": True,
                     "engram_tiers": [],
                     "has_engram_int4": False,
-                    "has_vision": False,
+                    "has_vision": bool(mg_info.get("has_vision", False)),
                     "has_mixed_experts": False,
                     "has_drafter": bool(mg_info.get("has_drafter", False)),
                 }

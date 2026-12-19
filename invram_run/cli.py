@@ -51,9 +51,9 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
     {
         "id": "muse-glimmer-12gb",
         "repo": MUSE_GLIMMER_12GB_HF_REPO,
-        "label": "Muse-Glimmer-1.5-30B 12 GB 1M (8.85 GiB weights w/ DFlash-2, 11.9 GB single .g8d)",
+        "label": "Muse-Glimmer-1.5-30B 12 GB 1M (9.17 GiB weights w/ DFlash-2, optional 0-MiB-idle Vision/Video)",
         "vram_band": "12-80 GB GPUs",
-        "summary": "30B Dense + embedded lossless DFlash-2 drafter, 1M context in 12 GB, 98% GSM8K / 90% HumanEval / 20/20 Tools",
+        "summary": "30B Dense + lossless DFlash-2 + 1M ctx in 12 GB + optional Image/Video sidecar",
         "base_disk_gb": 12.0,
         "single_edition_no_engram": True,
     },
