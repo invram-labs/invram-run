@@ -985,9 +985,23 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     }
     @media (max-width: 680px) {
       .telemetry-grid { grid-template-columns: repeat(2, 1fr); }
-      .topbar-inner { padding: 9px 14px; }
+      .telemetry-grid .tcard:last-child { grid-column: 1 / -1; }
+      .topbar-inner { padding: 9px 14px; flex-wrap: wrap; gap: 8px; }
       .shell { padding: 12px 14px; }
       .local-pill { display: none; }
+      .panel-head { flex-wrap: wrap; gap: 8px; }
+      .pg-controls { flex-wrap: wrap; gap: 6px; }
+    }
+    @media (max-width: 520px) {
+      body { overflow-x: clip; }
+      .telemetry-grid { grid-template-columns: 1fr; }
+      .tcard { min-width: 0; overflow: hidden; }
+      .tcard-head { flex-wrap: wrap; gap: 6px; }
+      .brand-group { flex-wrap: wrap; gap: 6px; }
+      .model-badge { max-width: 180px; }
+      .top-actions { width: 100%; justify-content: space-between; }
+      .composer-hint { flex-wrap: wrap; gap: 4px; }
+      .tcard-val { font-size: 1.08rem; }
     }
   </style>
 </head>
@@ -1035,7 +1049,10 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <div class="tcard">
         <div class="tcard-head">
           <span class="tcard-k">Throughput</span>
-          <span class="tcard-chip cyan" id="t-ttft">TTFT -- ms</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+            <span class="tcard-chip emerald hidden" id="t-spec-tau" title="Average accepted tokens per speculative decode step"></span>
+            <span class="tcard-chip cyan" id="t-ttft">TTFT -- ms</span>
+          </div>
         </div>
         <div class="tcard-val-row">
           <span class="tcard-val cyan" id="t-toks">0.0 tok/s</span>
@@ -1047,7 +1064,10 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <div class="tcard">
         <div class="tcard-head">
           <span class="tcard-k">Context Window</span>
-          <span class="tcard-chip" id="t-kv-dtype">KV FP4</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+            <span class="tcard-chip hidden" id="t-kv-mib" title="Active KV cache memory"></span>
+            <span class="tcard-chip" id="t-kv-dtype">KV FP4</span>
+          </div>
         </div>
         <div class="tcard-val-row">
           <span class="tcard-val" id="t-ctx-val">0 / 8K</span>
@@ -1065,6 +1085,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
           <span class="tcard-chip" id="t-engram">engram: auto</span>
           <span class="tcard-chip" id="t-loop">loop: rollback</span>
           <span class="tcard-chip" id="t-prefix">prefix: 0</span>
+          <span class="tcard-chip cyan hidden" id="t-prefix-hit" title="Prefix-cache tokens reused on latest turn"></span>
         </div>
         <div class="tcard-sub" id="t-pack-sub">Local single-GPU server</div>
       </div>
@@ -1106,6 +1127,8 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
               <input type="range" id="opt-maxtok" min="64" max="8192" step="64" value="2048" oninput="document.getElementById('opt-maxtok-val').textContent = this.value" />
               <span class="slider-val" id="opt-maxtok-val">2048</span>
             </label>
+            <button class="btn btn-ghost btn-xs" id="btn-export-md" type="button" onclick="exportChat('md')" title="Download conversation as Markdown">Export MD</button>
+            <button class="btn btn-ghost btn-xs" id="btn-export-json" type="button" onclick="exportChat('json')" title="Download conversation as JSON">Export JSON</button>
             <button class="btn btn-ghost btn-xs" type="button" onclick="clearChat()">Clear</button>
           </div>
         </div>
@@ -1239,6 +1262,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       attachments: [],
       abortController: null,
       isGenerating: false,
+      lastPrefixHit: 0,
       toastTimer: null,
     };
 
@@ -1684,12 +1708,33 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       const totTok = Number((stats && stats.total_tokens_generated) || 0);
       document.getElementById("t-tok-totals").textContent = totTok.toLocaleString() + " tokens generated";
 
+      const specTauRaw = stats && stats.speculative_avg_tau != null ? Number(stats.speculative_avg_tau) : null;
+      const specEl = document.getElementById("t-spec-tau");
+      if (specTauRaw != null && Number.isFinite(specTauRaw) && specTauRaw > 0) {
+        specEl.textContent = specTauRaw.toFixed(2) + "× spec";
+        specEl.classList.remove("hidden");
+      } else {
+        specEl.textContent = "";
+        specEl.classList.add("hidden");
+      }
+
       // Context Window
       const ctxUsed = Number((stats && stats.context_tokens) || 0);
       const maxSeq = Number((stats && stats.max_seq_len) || (health && health.max_seq_len) || 8192);
       const ctxPct = maxSeq > 0 ? Math.min(100, (ctxUsed / maxSeq) * 100) : 0;
       const kvDtype = String((stats && stats.kv_cache_dtype) || (health && health.kv_cache_dtype) || "fp4").toUpperCase();
       document.getElementById("t-kv-dtype").textContent = "KV " + kvDtype;
+      const kvMibRaw = stats && stats.kv_cache_mib != null ? Number(stats.kv_cache_mib) : null;
+      const kvMibEl = document.getElementById("t-kv-mib");
+      if (kvMibRaw != null && Number.isFinite(kvMibRaw) && kvMibRaw >= 0) {
+        kvMibEl.textContent = kvMibRaw >= 1024
+          ? ((kvMibRaw / 1024).toFixed(2) + " GiB KV")
+          : (kvMibRaw.toFixed(1) + " MiB KV");
+        kvMibEl.classList.remove("hidden");
+      } else {
+        kvMibEl.textContent = "";
+        kvMibEl.classList.add("hidden");
+      }
       document.getElementById("t-ctx-val").textContent = formatTokensCompact(ctxUsed) + " / " + formatTokensCompact(maxSeq);
       document.getElementById("t-ctx-pct").textContent = ctxPct.toFixed(1) + "%";
       document.getElementById("t-ctx-bar").style.width = Math.max(ctxUsed > 0 ? 1.5 : 0, ctxPct) + "%";
@@ -1706,6 +1751,15 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       document.getElementById("t-engram").textContent = "engram: " + engram;
       document.getElementById("t-loop").textContent = "loop: " + loopEsc;
       document.getElementById("t-prefix").textContent = "prefix: " + prefSess;
+      const prefHitRaw = stats && stats.prefix_hit_tokens != null ? Number(stats.prefix_hit_tokens) : (STATE.lastPrefixHit || 0);
+      const prefHitEl = document.getElementById("t-prefix-hit");
+      if (Number.isFinite(prefHitRaw) && prefHitRaw > 0) {
+        prefHitEl.textContent = "cache hit: " + formatTokensCompact(prefHitRaw) + " tok";
+        prefHitEl.classList.remove("hidden");
+      } else {
+        prefHitEl.textContent = "";
+        prefHitEl.classList.add("hidden");
+      }
       const fmt = (stats && stats.pack_format) || (health && health.pack_format) || "local";
       document.getElementById("t-pack-sub").textContent = STATE.nativeRuntimeLoaded
         ? ("Native GPU runtime · format=" + fmt)
@@ -1843,6 +1897,71 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     /* Streaming Chat Playground */
+    function flattenContentForExport(content) {
+      if (typeof content === "string") return content;
+      if (Array.isArray(content)) {
+        return content.map((part) => {
+          if (typeof part === "string") return part;
+          if (part && part.type === "text") return String(part.text || "");
+          if (part && part.type === "image_url") return "[attached media]";
+          return "";
+        }).filter(Boolean).join("\n");
+      }
+      return String(content || "");
+    }
+
+    function exportChat(format) {
+      if (!STATE.messages.length) {
+        showToast("No messages to export yet", "warn");
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      let body = "";
+      let mime = "text/plain;charset=utf-8";
+      let filename = "invram-chat-" + stamp + ".txt";
+      if (format === "json") {
+        const payload = {
+          model: STATE.model,
+          exported_at: new Date().toISOString(),
+          messages: STATE.messages.map((m) => ({
+            role: m.role,
+            content: flattenContentForExport(m.content)
+          }))
+        };
+        body = JSON.stringify(payload, null, 2) + "\n";
+        mime = "application/json;charset=utf-8";
+        filename = "invram-chat-" + stamp + ".json";
+      } else {
+        const lines = [
+          "# InVRAM Local Chat Export",
+          "",
+          "- **Model:** `" + STATE.model + "`",
+          "- **Exported:** `" + new Date().toISOString() + "`",
+          ""
+        ];
+        STATE.messages.forEach((m) => {
+          const roleLabel = m.role === "user" ? "User" : (m.role === "assistant" ? STATE.model : m.role);
+          lines.push("## " + roleLabel);
+          lines.push("");
+          lines.push(flattenContentForExport(m.content));
+          lines.push("");
+        });
+        body = lines.join("\n");
+        mime = "text/markdown;charset=utf-8";
+        filename = "invram-chat-" + stamp + ".md";
+      }
+      const blob = new Blob([body], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("Exported " + filename, "ok");
+    }
+
     function clearChat() {
       if (STATE.isGenerating) stopGeneration();
       STATE.messages = [];
@@ -2040,6 +2159,13 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         if (!resp.ok || !resp.body) {
           const errText = await resp.text();
           throw new Error("HTTP " + resp.status + ": " + errText.slice(0, 180));
+        }
+        const prefHdr = Number(resp.headers.get("X-InVRAM-Prefix-Matched") || 0);
+        if (Number.isFinite(prefHdr) && prefHdr > 0) {
+          STATE.lastPrefixHit = prefHdr;
+          const prefHitEl = document.getElementById("t-prefix-hit");
+          prefHitEl.textContent = "cache hit: " + formatTokensCompact(prefHdr) + " tok";
+          prefHitEl.classList.remove("hidden");
         }
         const reader = resp.body.getReader();
         const decoder = new TextDecoder("utf-8");

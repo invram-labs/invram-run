@@ -1,9 +1,9 @@
-# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.12+`)
+# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.15+`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (**Patent Pending** — see [LICENSE](LICENSE); free for single-GPU local/personal/research/internal use; commercial inquiries: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 > **For Coding Agents (Claude Code, Cursor, Codex, Hermes, Antigravity, ChatGPT):**
-> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-v1.2` or `12GB-1M`)**, **Qwen4-27B-Dense (`12GB-1M`)**, **Muse-Glimmer-1.5-30B (`12GB-1M` + optional Image/Video vision)**, and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.12+`), download and verify signed weights, start the local OpenAI + Anthropic inference server, and verify `/health` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
+> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-1M` or `12GB-1M`)**, **Qwen4-27B-Dense (`12GB-1M`)**, **Muse-Glimmer-1.5-30B (`12GB-1M` + optional Image/Video vision)**, and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.15+`), download and verify signed weights, start the local OpenAI + Anthropic inference server (with built-in 100% offline Web Dashboard at `GET /`), and verify `/health` + `/v1/invram/stats` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
 
 ---
 
@@ -56,7 +56,7 @@ Before installing or downloading weights, ask the user to choose (or accept the 
 
 ---
 
-## Step 3 — Install `invram-run` (`v0.2.12+`) & Run `doctor`
+## Step 3 — Install `invram-run` (`v0.2.15+`) & Run `doctor`
 
 Install inside a clean virtual environment (Python `3.10`–`3.13`). `invram-run>=0.2.12` bundles `hf-xet`, `huggingface-hub`, `rich`, and `questionary` automatically for fast multi-stream Hugging Face downloads:
 
@@ -68,6 +68,7 @@ pip install -U invram-run
 # Add `pillow` if serving Muse-Glimmer-1.5-30B with Image/Video vision:
 # pip install pillow
 invram-run doctor --json
+invram-run update --check --json
 ```
 
 > Prebuilt `cp310`–`cp313` `manylinux_2_28_x86_64` wheels are published on PyPI and [GitHub Releases](https://github.com/invram-labs/invram-run/releases).
@@ -101,19 +102,37 @@ hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1
 hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
 ```
 
-For `.g8d` packs, you can also run `invram-run inspect <pack_dir_or_file.g8d> --json` to verify headers without pickle.
+For `.g8d` packs, run `invram-run inspect <pack_dir_or_file.g8d> --json` to verify headers without pickle and check `"config_warnings": []` for `config.json` / Engram / vision parity.
 
 ---
 
 ## Step 5 — Start the Local Inference Server
 
+Pass `--open` to auto-open the built-in 100% offline Web Dashboard at `http://127.0.0.1:8088/`.
+
 ### DeepSeek-V4.1-Flash-1214 (`1× 96 GB` GPU — Full `1M` Context)
-> In `v0.2.7+`, `invram-run serve` automatically defaults to `--max-seq-len 1048576 --kv-cache fp4` (`895 MiB` KV) for DeepSeek-V4.1 packs. (If running `v0.2.4–v0.2.6`, pass `--max-seq-len 1048576 --kv-cache fp4` explicitly.)
+> In `v0.2.7+`, `invram-run serve` automatically defaults to `--max-seq-len 1048576 --kv-cache fp4` (`895 MiB` KV) for DeepSeek-V4.1 packs.
 
 ```bash
 invram-run serve \
   --model ./deepseek-v41-maxcrush-96gb \
   --engram ram \
+  --host 127.0.0.1 \
+  --port 8088
+```
+
+### Qwen4-27B-Dense (`12 GB` GPU — Dense `27B` + `1M` Context)
+```bash
+invram-run serve \
+  --model ./qwen4-27b-12gb-1m \
+  --host 127.0.0.1 \
+  --port 8088
+```
+
+### Muse-Glimmer-1.5-30B (`12 GB` GPU — Dense `30B` + Image/Video Vision)
+```bash
+invram-run serve \
+  --model ./muse-glimmer-12gb-1m \
   --host 127.0.0.1 \
   --port 8088
 ```
@@ -129,24 +148,26 @@ invram-run serve \
   --port 8088
 ```
 
-### Qwen4-35B-A3B-8GB-v1.2 (`7.98 GiB` VRAM — Single File)
+### Qwen4-35B-A3B-Gauss8D-8GB-1M (`7.98 GiB` VRAM — Single File + `1M` Host-RAM KV)
 ```bash
 invram-run serve \
-  --model ./qwen4-8gb-v1.2/Qwen4-35B-A3B-8GB-v1.2.g8d \
+  --model ./qwen4-8gb-1m/Qwen4-35B-A3B-8GB-v1.2.g8d \
   --host 127.0.0.1 \
   --port 8088
 ```
 
-Verified CLI flags (`v0.2.12`):
+Verified CLI flags (`v0.2.15`):
 ```text
 invram-run doctor [--json]
 invram-run inspect <pack_dir_or_model_g8d> [--json]
+invram-run update [--check] [--yes] [--json]
 invram-run setup [--repo <hf_repo_or_alias>] [--yes | --non-interactive] [--engram auto|ram|nvme|none] [--json]
 invram-run serve \
   --model <pack_dir_or_model_g8d> \
   [--model-name <served-id>] \
   [--host 127.0.0.1] \
   [--port 8088] \
+  [--open] \
   [--max-seq-len 8192|262144|1048576] \
   [--kv-cache fp4|fp8|bf16] \
   [--engram auto|ram|nvme|none] \
@@ -164,10 +185,11 @@ invram-run serve \
 
 ---
 
-## Step 6 — Verify `/health` & Run a Live Smoke Check
+## Step 6 — Verify `/health`, `/v1/invram/stats` & Run a Live Smoke Check
 
 ```bash
 curl -sf http://127.0.0.1:8088/health
+curl -sf http://127.0.0.1:8088/v1/invram/stats
 ```
 
 Before benchmarking:

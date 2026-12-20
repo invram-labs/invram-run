@@ -1,4 +1,4 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.14`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.15`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -49,13 +49,29 @@ invram-run serve \
   --port 8088
 ```
 
-**3. `Qwen4-35B-A3B-Gauss8D-8GB-1M` (`7.98 GiB` weights · `108.4 tok/s` · `1M` ctx via host CPU RAM KV):**
+**3. `Qwen4-27B-Dense-Gauss8D-12GB-1M` (`11.28 GiB` @ `1M` ctx · Dense `27B` + MTP):**
 ```bash
-hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
-invram-run serve --model ./qwen4-8gb-1m/Qwen4-35B-A3B-8GB-v1.2.g8d --port 8088
+hf download InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M --local-dir ./qwen4-27b-12gb-1m
+invram-run serve --model ./qwen4-27b-12gb-1m --port 8088 --open
 ```
 
-The server listens at `http://127.0.0.1:8088` and speaks both **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`). Any non-empty API key works (e.g. `local-invram`).
+**4. `Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (`9.17–11.30 GiB` · Dense `30B` + Image/Video Vision):**
+```bash
+pip install pillow
+hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M --local-dir ./muse-glimmer-12gb-1m
+invram-run serve --model ./muse-glimmer-12gb-1m --port 8088 --open
+```
+
+**5. `Qwen4-35B-A3B-Gauss8D-8GB-1M` (`7.98 GiB` weights · `108.4 tok/s` · `1M` ctx via host CPU RAM KV):**
+```bash
+hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
+invram-run serve --model ./qwen4-8gb-1m/Qwen4-35B-A3B-8GB-v1.2.g8d --port 8088 --open
+```
+
+The server listens at `http://127.0.0.1:8088` and serves:
+- **100% Offline Local Web Dashboard** at `http://127.0.0.1:8088/` (pass `--open` to auto-launch in your browser; live VRAM, `tok/s`, KV cache MiB, prefix-hit, and speculative decode telemetry via `GET /v1/invram/stats`, streaming playground with JSON/Markdown export, GPU Park/Wake, and 1-click 7-client config snippets — zero CDNs, zero telemetry).
+- **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`) SSE APIs. Any non-empty API key works (e.g. `local-invram`).
+- **Self-Update Check:** Run `invram-run update --check` or `invram-run update` anytime to check/upgrade cleanly from PyPI.
 
 <details>
 <summary>Connect Hermes, Open WebUI, Cline / Roo Code, Aider, Cursor, Claude Code, or Python</summary>
@@ -115,8 +131,11 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's new in v0.2.4–v0.2.7 (1M default, FP4 KV, Pascal sm_61, flags, Docker/WSL2)</summary>
+<summary>What's new in v0.2.4–v0.2.15 (Offline WebUI, Live Telemetry, 5-Model TUI, 1M Default, Pascal sm_61, Docker/WSL2)</summary>
 
+- **`v0.2.15` Live Telemetry, Export & Diagnostics:** `GET /v1/invram/stats` and the offline Web Dashboard now display live prefix-cache hit tokens, active KV cache MiB, speculative decode multiplier, and client-side JSON/Markdown chat export; `invram-run inspect` surfaces advisory `config.json` parity checks; fixed DeepSeek-V4.1 interactive `serve` TTY picker.
+- **`v0.2.14` Built-in 100% Offline Local Web Dashboard & `invram-run update`:** `GET /` serves a zero-dependency local WebUI (`serve --open`) with strict zero-egress CSP, live VRAM/`tok/s`/context telemetry, streaming multimodal playground, GPU Park/Wake, and 1-click 7-client integration; added `invram-run update [--check] [--yes] [--json]`.
+- **`v0.2.12–v0.2.13` 7-Screen TUI Wizard, 5 Live Models & Prefill Hardening:** Bundled `hf-xet` downloads, added `Qwen4-27B-Dense-Gauss8D-12GB-1M` and `Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (with on-demand `0 MiB`-idle Vision/Video), auto-healed Engram config mismatches, and hardened 4K/16K chunked prefill.
 - **`v0.2.7` Default `1M` (`1,048,576`) context for DeepSeek-V4.1:** `invram-run setup` and `invram-run serve` now automatically default `--max-seq-len 1048576` alongside `--kv-cache fp4` (`895 MiB` KV) whenever serving a DeepSeek-V4.1 pack (other models remain `8192`).
 - **`v0.2.6` Pascal (`sm_61` / Tesla P40) support:** Added `sm_61` compatibility alongside `sm_70–sm_120` (use `torch==2.6.0` `cu124`/`cu121` on Pascal since PyTorch `2.7+` dropped `sm_61`).
 - **`v0.2.5` 3-model hardware-aware `setup` wizard:** Automatically recommends `Qwen4-8GB-v1.2`, `Qwen4-12GB-1M`, or `DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` based on detected VRAM and verifies `SHA256SUMS` + `SHA256SUMS.sig` (`Ed25519`).
@@ -154,13 +173,13 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 
 ## Package Layout (`Non-Converting Free Local / Commercial Binary`)
 
-- **Readable Python files:** `invram_run/cli.py`, `invram_run/tui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, HTTP/SSE server, and confirm zero telemetry yourself.
+- **Readable Python files:** `invram_run/cli.py`, `invram_run/tui.py`, `invram_run/webui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, offline Web Dashboard, HTTP/SSE server, and confirm zero telemetry yourself.
 - **Compiled GPU engine:** `invram_run/_engine/` bundles precompiled native `.so` extensions (`manylinux_2_28_x86_64`, Python `3.10–3.13`) for NVIDIA `sm_61`–`sm_120`.
 
 ## Agent-Guided Setup
 
 Paste into **Hermes, Claude Code, Cursor, Codex, or ChatGPT**:
 
-> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.12+`) and set up Qwen4-35B (8GB or 12GB-1M), Qwen4-27B-Dense (12GB-1M), Muse-Glimmer-1.5-30B (12GB-1M + Vision/Video), or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
+> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.15+`) and set up Qwen4-35B (8GB or 12GB-1M), Qwen4-27B-Dense (12GB-1M), Muse-Glimmer-1.5-30B (12GB-1M + Vision/Video), or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
 
 More detail: [AGENT_INSTALL.md](AGENT_INSTALL.md) · [GUIDE.md](GUIDE.md) · [SKILL.md](SKILL.md).

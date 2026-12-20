@@ -86,7 +86,7 @@ def test_download_handles_binary_sha256sums_sig() -> None:
         payloads["SHA256SUMS"] = ("\n".join(sha_lines) + "\n").encode("utf-8")
         tree = [{"type": "file", "path": k, "size": len(v)} for k, v in payloads.items()]
 
-        def _fake_urllib(url: str, dst: pathlib.Path) -> None:
+        def _fake_urllib(url: str, dst: pathlib.Path, *, as_json: bool = False) -> None:
             rel = url.split("/resolve/main/", 1)[1]
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(payloads[rel])

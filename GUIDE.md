@@ -1,4 +1,4 @@
-# `invram-run` Setup Guide (`v0.2.6`)
+# `invram-run` Setup Guide (`v0.2.15`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for single-GPU local, personal, research, and internal use; **Patent Pending** — see [LICENSE](LICENSE); commercial inquiries & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -11,9 +11,9 @@ License: **Non-Converting Free Local / Commercial Binary License** (free for sin
 pip install -U invram-run && invram-run doctor
 ```
 
-`invram-run doctor` checks your NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`), VRAM, system RAM, HugePages, and compiled engine, then prints the recommended settings.
+`invram-run doctor` checks your NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`), VRAM, system RAM, HugePages, and compiled engine, then prints the recommended settings. Check for newer releases anytime via `invram-run update --check` (or upgrade via `invram-run update`).
 
-Run the interactive setup wizard to pick the matching model pack and verify `SHA256SUMS` + `Ed25519` signatures automatically:
+Run the interactive 7-screen setup wizard to pick the matching model pack and verify `SHA256SUMS` + `Ed25519` signatures automatically:
 
 ```bash
 invram-run setup
@@ -21,21 +21,50 @@ invram-run setup
 
 Or target a specific model pack directly:
 - **DeepSeek-V4.1-Flash-1214 (`1× 96 GB` GPU, `748B` + `1M` ctx):** `invram-run setup --model InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB`
+- **Qwen4-27B-Dense (`12 GB` GPU, Dense `27B` + `1M` ctx + MTP):** `invram-run setup --model InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M`
+- **Muse-Glimmer-1.5-30B (`12 GB` GPU, Dense `30B` + `1M` ctx + Vision/Video):** `invram-run setup --model InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M`
 - **Qwen4-35B-A3B (`12 GB` GPU, `1M` ctx, `50/50` strict AgentSmoke):** `invram-run setup --model InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`
-- **Qwen4-35B-A3B-8GB-v1.2 (`7.98 GiB`, `9.26 GB` single file, `108.4 tok/s`):** `hf download InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2 --local-dir ./qwen4-8gb-v1.2`
+- **Qwen4-35B-A3B-Gauss8D-8GB-1M (`7.98 GiB`, `9.26 GB` single file, `108.4 tok/s`, `1M` host-RAM KV):** `invram-run setup --model InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M`
 
-## 2. Start the Local Server
+Inspect any local `.g8d` pack header + `config.json` parity before serving (zero pickle):
+```bash
+invram-run inspect ./qwen4-27b-12gb-1m
+```
+
+## 2. Start the Local Server & Offline Web Dashboard
+
+Add `--open` to any `invram-run serve` command to auto-open the built-in **100% offline local Web Dashboard** (`http://127.0.0.1:8088/`) with live VRAM/`tok/s`/KV/prefix-hit telemetry (`GET /v1/invram/stats`), streaming chat/vision playground, JSON/Markdown export, GPU Park/Wake, and 1-click 7-client config snippets.
 
 ### DeepSeek-V4.1-Flash-1214 (`1× 96 GB` GPU — Full `1M` Context + `3× MTP`)
 ```bash
-# In v0.2.4–v0.2.6, append --max-seq-len 1048576 --kv-cache fp4 for full 1M context (default is 8192):
+# v0.2.7+ automatically defaults DeepSeek-V4.1 to --max-seq-len 1048576 --kv-cache fp4 (895 MiB KV):
 invram-run serve \
   --model ./deepseek-v41-maxcrush-96gb \
   --engram ram \
-  --max-seq-len 1048576 \
-  --kv-cache fp4 \
   --host 127.0.0.1 \
-  --port 8088
+  --port 8088 \
+  --open
+```
+
+### Qwen4-27B-Dense (`12 GB` GPU — Dense `27B` + `1M` Context)
+```bash
+hf download InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M --local-dir ./qwen4-27b-12gb-1m
+invram-run serve \
+  --model ./qwen4-27b-12gb-1m \
+  --host 127.0.0.1 \
+  --port 8088 \
+  --open
+```
+
+### Muse-Glimmer-1.5-30B (`12 GB` GPU — Dense `30B` + Image/Video Vision)
+```bash
+pip install pillow
+hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M --local-dir ./muse-glimmer-12gb-1m
+invram-run serve \
+  --model ./muse-glimmer-12gb-1m \
+  --host 127.0.0.1 \
+  --port 8088 \
+  --open
 ```
 
 ### Qwen4-35B-A3B (`12 GB` GPU — `1M` Context)
@@ -46,21 +75,25 @@ invram-run serve \
   --loop-escape rollback \
   --park ram \
   --host 127.0.0.1 \
-  --port 8088
+  --port 8088 \
+  --open
 ```
 
-### Qwen4-35B-A3B-8GB-v1.2 (`7.98 GiB` VRAM — Single File)
+### Qwen4-35B-A3B-Gauss8D-8GB-1M (`7.98 GiB` VRAM — Single File + `1M` Host-RAM KV)
 ```bash
+hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
 invram-run serve \
-  --model ./qwen4-8gb-v1.2/Qwen4-35B-A3B-8GB-v1.2.g8d \
+  --model ./qwen4-8gb-1m/Qwen4-35B-A3B-8GB-v1.2.g8d \
   --host 127.0.0.1 \
-  --port 8088
+  --port 8088 \
+  --open
 ```
 
 <details>
-<summary>Flags & tuning options (--max-seq-len, --kv-cache, --engram, --park ram, --loop-escape, --no-think)</summary>
+<summary>Flags & tuning options (--open, --max-seq-len, --kv-cache, --engram, --park ram, --loop-escape, --no-think)</summary>
 
-- **`--max-seq-len` & `--kv-cache` (DeepSeek-V4.1):** `--kv-cache fp4` (default) packs bit-exact MLA KV into `895 MiB` at `1,048,576` (`1M`) context (`94.02 GiB` total VRAM with all `43` layers + `3× MTP`). Pass `--max-seq-len 1048576` explicitly in `v0.2.4–v0.2.6`.
+- **`--open` & Web Dashboard (`GET /`, `GET /v1/invram/stats`):** Auto-opens the 100% offline zero-egress WebUI in your default browser; polls `/health` and `/v1/invram/stats` locally for VRAM, throughput, active KV MiB, prefix-cache hits, and speculative decode multiplier.
+- **`--max-seq-len` & `--kv-cache` (DeepSeek-V4.1):** Defaults to `--max-seq-len 1048576 --kv-cache fp4` (`895 MiB` bit-exact MLA KV, `94.02 GiB` total VRAM with all `43` layers + `3× MTP`). Pass `--max-seq-len 8192` if you prefer `93.15 GiB` VRAM.
 - **`--engram ram|nvme|none`:** `ram` keeps the `24.32 GiB` crushed DeepSeek Engram in host RAM (`0 MiB` VRAM, recommended on `>= 48 GB` RAM); `nvme` streams from NVMe if `< 48 GB` RAM; `none` runs pure GPU-only (`90.7 GiB`).
 - **`12 GB` vs. `16 GB+` GPUs (Qwen4):** Tiered KV activates automatically on `<= 14.5 GB` cards (`11.51 GiB` VRAM / `4.03 GiB` steady RAM at `~1M` on RTX 3060); pure-VRAM KV activates automatically on `>= 16 GB` cards.
 - **`--park ram`:** Offloads Qwen4 weights to host RAM after `--park-idle-seconds` (default `300 s`, or via `POST /v1/invram/park`), dropping VRAM from `10.88 → 0.874 GiB` and waking in `1.53 s`. Vision sits at `0 MiB` VRAM when idle.

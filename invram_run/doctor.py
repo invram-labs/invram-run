@@ -144,7 +144,7 @@ def run_doctor() -> Dict[str, Any]:
         rec_ctx = f"1M in 12 GB VRAM + 16 GB RAM (0.18 GiB Hot VRAM + 5.76 GB Host RAM Native 4-bit K4V4 KV + {engram_mode})"
     elif vram_gb >= 7.5:
         tier = "compact_8gb"
-        rec_ctx = "128K-256K (HugePage DDR4 Cold K4V4 KV + hot_pin_2.5gb INT4 Engram + Tiered Expert Cache)"
+        rec_ctx = "1M via tiered host CPU RAM KV (Qwen4-35B-A3B-Gauss8D-8GB-1M: 7.98 GiB weights in VRAM, 0 MB Engram)"
     else:
         tier = "cpu_or_small_gpu"
         rec_ctx = "CPU / small checkpoint mode"

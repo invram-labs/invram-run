@@ -1193,6 +1193,97 @@ def _emit_inspect(summary: Dict[str, Any], as_json: bool) -> int:
     return 0
 
 
+def _collect_g8d_config_warnings(
+    pack_dir: pathlib.Path,
+    info: Dict[str, Any],
+    meta: Dict[str, Any],
+    specs: Dict[str, Any],
+) -> List[str]:
+    """Read-only advisory parity check between `config.json` and `.g8d`/Engram/vision files."""
+    warnings: List[str] = []
+    if not info.get("has_tokenizer"):
+        warnings.append(
+            "No tokenizer files found in model pack directory; serving requires tokenizer.json or tokenizer_config.json."
+        )
+
+    cfg_path = pack_dir / "config.json"
+    if not info.get("has_config") or not cfg_path.is_file():
+        warnings.append("Missing config.json in model pack directory; runtime cannot resolve model architecture.")
+        return warnings
+
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            warnings.append("config.json does not contain a valid JSON object.")
+            return warnings
+    except Exception as exc:
+        warnings.append(f"config.json could not be parsed as valid JSON ({type(exc).__name__}).")
+        return warnings
+
+    text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    is_tablefree = bool(info.get("tablefree") or meta.get("tablefree"))
+    engram_tiers = list(info.get("engram_tiers") or [])
+    has_engram_files = bool(info.get("has_engram_int4") or engram_tiers)
+    has_ple_weights = any("ple" in k.lower() or "engram" in k.lower() for k in specs.keys())
+
+    ple_key_present = isinstance(text_cfg, dict) and (
+        "ple_layer_ids" in text_cfg or "ple_layer_indices" in text_cfg
+    )
+    ple_ids = text_cfg.get("ple_layer_ids") if isinstance(text_cfg, dict) else None
+    if ple_ids is None and isinstance(text_cfg, dict):
+        ple_ids = text_cfg.get("ple_layer_indices")
+    ple_list = list(ple_ids) if isinstance(ple_ids, list) else []
+
+    if not is_tablefree and (has_engram_files or has_ple_weights) and ple_key_present and len(ple_list) == 0:
+        warnings.append(
+            "config.json has empty ple_layer_ids on a knowledge-enabled pack; "
+            "invram-run will auto-heal layers at load time (or re-download config.json)."
+        )
+
+    num_conv = text_cfg.get("number_of_conv_states") if isinstance(text_cfg, dict) else None
+    if len(ple_list) > 0 and isinstance(num_conv, int) and num_conv < 3:
+        warnings.append(
+            f"config.json sets number_of_conv_states={num_conv} (< 3) with active ple_layer_ids; "
+            "invram-run will auto-adjust conv states at load time."
+        )
+
+    if is_tablefree and not has_engram_files and len(ple_list) > 0:
+        warnings.append(
+            "config.json declares ple_layer_ids on a Zero-Engram pack; "
+            "invram-run will disable unused knowledge layers automatically."
+        )
+    elif not is_tablefree and not has_engram_files and len(ple_list) > 0:
+        warnings.append(
+            "config.json enables knowledge layers (ple_layer_ids) but no local Engram pack files were found; "
+            "pass --engram none or download the companion Engram pack."
+        )
+
+    has_vision_cfg = isinstance(cfg.get("vision_config"), dict) and bool(cfg.get("vision_config"))
+    has_vision_local = bool(info.get("has_vision")) or any(
+        pack_dir.glob("*vision*.safetensors")
+    ) or any(pack_dir.glob("*vision*.g8d"))
+    if has_vision_cfg and not has_vision_local:
+        warnings.append(
+            "config.json declares vision_config but no local vision shard was found; "
+            "text serving still works, or download the vision shard for image/video input."
+        )
+    elif has_vision_local and not has_vision_cfg:
+        archs = " ".join(str(a) for a in (cfg.get("architectures") or []))
+        if "vl" not in archs.lower() and "vision" not in archs.lower() and "glimmer" not in archs.lower():
+            warnings.append(
+                "Local vision shard detected, but config.json does not declare vision_config."
+            )
+
+    meta_layers = meta.get("num_hidden_layers")
+    cfg_layers = text_cfg.get("num_hidden_layers") if isinstance(text_cfg, dict) else None
+    if isinstance(meta_layers, int) and isinstance(cfg_layers, int) and meta_layers != cfg_layers:
+        warnings.append(
+            f"Layer count mismatch: checkpoint header has {meta_layers} layers vs config.json {cfg_layers}."
+        )
+
+    return warnings
+
+
 def _inspect_g8d(path: str, as_json: bool = False) -> int:
     from invram_run._engine.serving.cpro_loader import is_cpro_pack_path, resolve_cpro_manifest  # type: ignore
     from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
@@ -1246,8 +1337,10 @@ def _inspect_g8d(path: str, as_json: bool = False) -> int:
 
     info = resolve_model_pack_paths(path)
     meta, specs, data_off = read_g8d_header(info["g8d_path"])
+    pack_dir = pathlib.Path(info["pack_dir"])
+    config_warnings = _collect_g8d_config_warnings(pack_dir, info, meta, specs)
     summary = {
-        "pack_dir": str(info["pack_dir"]),
+        "pack_dir": str(pack_dir),
         "file": str(info["g8d_path"]),
         "pack_format": "g8d",
         "format_version": meta.get("format_version", "g8d-v1"),
@@ -1266,6 +1359,7 @@ def _inspect_g8d(path: str, as_json: bool = False) -> int:
         "has_tokenizer": info["has_tokenizer"],
         "num_tensors": len(specs),
         "total_payload_bytes": sum(s.nbytes for s in specs.values()),
+        "config_warnings": config_warnings,
     }
     return _emit_inspect(summary, as_json)
 
@@ -1492,11 +1586,29 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             eff_engram = tui_select(
                 "DeepSeek-V4.1 Engram Mode (0 MiB VRAM):",
                 [
-                    ("ram", "RAM  — mmap + MADV_WILLNEED CPU-pinned RAM (~24.3 GB, fastest)", "★ FASTEST", False),
-                    ("nvme", "NVMe — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)", "LOW RAM", False),
-                    ("none", "None — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)", "0 GB", False),
+                    {
+                        "value": "ram",
+                        "label": "RAM — CPU-pinned host memory (~24.3 GB)",
+                        "detail": "Fastest knowledge lookups via pre-warmed memory map (recommended on 64 GB+ RAM).",
+                        "badge": "★ FASTEST",
+                        "dim": False,
+                    },
+                    {
+                        "value": "nvme",
+                        "label": "NVMe — Direct SSD memory map (minimal RAM)",
+                        "detail": "Streams knowledge blocks directly from NVMe SSD for lower host RAM systems.",
+                        "badge": "LOW RAM",
+                        "dim": False,
+                    },
+                    {
+                        "value": "none",
+                        "label": "None — Zero-Engram fast bypass (0 GB RAM/NVMe)",
+                        "detail": "Skip external knowledge table completely (0 ms lookup overhead).",
+                        "badge": "0 GB",
+                        "dim": False,
+                    },
                 ],
-                default_idx=0,
+                default_value="ram",
             )
         eff_max_seq_len = (
             int(args.max_seq_len)

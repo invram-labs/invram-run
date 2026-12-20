@@ -228,6 +228,7 @@ class LocalInferenceState:
         self._last_ttft_ms: Optional[float] = None
         self._last_prompt_tokens: int = 0
         self._last_completion_tokens: int = 0
+        self._last_prefix_hit_tokens: int = 0
         self._total_requests: int = 0
         self._total_tokens_generated: int = 0
         self._generating: bool = False
@@ -503,6 +504,75 @@ class LocalInferenceState:
 
         return _gen()
 
+    @staticmethod
+    def _extract_runtime_kv_cache_mib(rt: Any) -> Optional[float]:
+        """Extract active KV cache footprint in MiB from any native runtime without allocating."""
+        if rt is None:
+            return None
+        try:
+            for attr in ("last_kv_cache_mib", "kv_cache_mib"):
+                val = getattr(rt, attr, None)
+                if isinstance(val, (int, float)) and val >= 0:
+                    return round(float(val), 2)
+            if hasattr(rt, "get_stats") and callable(rt.get_stats):
+                st = rt.get_stats()
+                if isinstance(st, dict):
+                    val = st.get("kv_cache_mib")
+                    if isinstance(val, (int, float)) and val >= 0:
+                        return round(float(val), 2)
+            last_st = getattr(rt, "last_stats", None)
+            if isinstance(last_st, dict):
+                val = last_st.get("kv_cache_mib")
+                if isinstance(val, (int, float)) and val >= 0:
+                    return round(float(val), 2)
+            for store_attr in ("kv_store", "_kv_store", "kv_cache", "_kv_cache"):
+                st_obj = getattr(rt, store_attr, None)
+                if st_obj is not None and hasattr(st_obj, "memory_bytes") and callable(st_obj.memory_bytes):
+                    nbytes = int(st_obj.memory_bytes())
+                    if nbytes >= 0:
+                        return round(nbytes / float(1024 * 1024), 2)
+            total_bytes = 0
+            for holder_attr in ("fast_decoder", "cg_verifier", "_cg_verifier", "fast_engine"):
+                holder = getattr(rt, holder_attr, None)
+                if holder is None:
+                    continue
+                for buf_attr in ("k_buf", "v_buf", "k_cache", "v_cache", "kv_cache", "kv_pool"):
+                    buf = getattr(holder, buf_attr, None)
+                    if buf is not None and hasattr(buf, "numel") and hasattr(buf, "element_size"):
+                        total_bytes += int(buf.numel()) * int(buf.element_size())
+            if total_bytes > 0:
+                return round(total_bytes / float(1024 * 1024), 2)
+        except Exception:
+            return None
+        return None
+
+    @staticmethod
+    def _extract_runtime_speculative_avg_tau(rt: Any) -> Optional[float]:
+        """Extract latest speculative decode tokens/step (`avg_tau`) across all native runtimes."""
+        if rt is None:
+            return None
+        try:
+            direct = getattr(rt, "last_speculative_avg_tau", None)
+            if isinstance(direct, (int, float)) and direct > 0:
+                return round(float(direct), 2)
+            for d_attr in ("last_mtp_stats", "last_stats"):
+                d = getattr(rt, d_attr, None)
+                if isinstance(d, dict):
+                    for k in ("speculative_avg_tau", "avg_tau", "mean_tokens_per_step", "mtp_mean_toks_per_step"):
+                        val = d.get(k)
+                        if isinstance(val, (int, float)) and val > 0:
+                            return round(float(val), 2)
+            if hasattr(rt, "get_stats") and callable(rt.get_stats):
+                st = rt.get_stats()
+                if isinstance(st, dict):
+                    for k in ("speculative_avg_tau", "avg_tau", "mean_tokens_per_step", "mtp_mean_toks_per_step"):
+                        val = st.get(k)
+                        if isinstance(val, (int, float)) and val > 0:
+                            return round(float(val), 2)
+        except Exception:
+            return None
+        return None
+
     def get_live_stats(self) -> Dict[str, Any]:
         """Return lightweight local runtime telemetry for `GET /v1/invram/stats`."""
         rt = self._native_runtime
@@ -538,8 +608,14 @@ class LocalInferenceState:
             last_ttft_ms = self._last_ttft_ms
             last_prompt = self._last_prompt_tokens
             last_comp = self._last_completion_tokens
+            last_prefix_hits = self._last_prefix_hit_tokens
             total_reqs = self._total_requests
             total_toks = self._total_tokens_generated
+
+        rt_prefix = getattr(rt, "last_prefix_hit_tokens", None) if rt is not None else None
+        prefix_hit_tokens = int(rt_prefix) if isinstance(rt_prefix, (int, float)) else int(last_prefix_hits)
+        kv_cache_mib = self._extract_runtime_kv_cache_mib(rt)
+        speculative_avg_tau = self._extract_runtime_speculative_avg_tau(rt)
 
         return {
             "status": "ok",
@@ -559,6 +635,9 @@ class LocalInferenceState:
             "context_tokens": last_prompt + last_comp,
             "last_prompt_tokens": last_prompt,
             "last_completion_tokens": last_comp,
+            "prefix_hit_tokens": prefix_hit_tokens,
+            "kv_cache_mib": kv_cache_mib,
+            "speculative_avg_tau": speculative_avg_tau,
             "max_seq_len": self.max_seq_len,
             "kv_cache_dtype": self.kv_cache_dtype,
             "has_vision": bool(vis_st.get("available")),
@@ -765,10 +844,12 @@ def make_invram_run_server(
                     self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
                     return
                 prefix_hdr = (
-                    state._native_runtime.last_prefix_hit_tokens
+                    getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
                     if state._native_runtime is not None
                     else matched
                 )
+                with state._stats_lock:
+                    state._last_prefix_hit_tokens = int(prefix_hdr or 0)
                 if req.get("stream"):
                     stream_opts = req.get("stream_options")
                     inc_usage = True if not isinstance(stream_opts, dict) else bool(stream_opts.get("include_usage", True))
@@ -901,10 +982,12 @@ def make_invram_run_server(
                     self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
                     return
                 prefix_hdr = (
-                    state._native_runtime.last_prefix_hit_tokens
+                    getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
                     if state._native_runtime is not None
                     else matched
                 )
+                with state._stats_lock:
+                    state._last_prefix_hit_tokens = int(prefix_hdr or 0)
                 if req.get("stream"):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
