@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "invram-run"
-version = "0.2.11"
+version = "0.2.12"
 description = "Free local single-GPU inference runner (NVIDIA Pascal sm_61 to Blackwell sm_120, 1M context, OpenAI + Anthropic SSE)"
 readme = "README.md"
 license = {text = "InVRAM Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant)"}
@@ -15,6 +15,10 @@ dependencies = [
     "cryptography>=41.0.0",
     "safetensors>=0.4.0",
     "transformers>=5.26.0",
+    "huggingface-hub>=0.25.0",
+    "hf-xet>=1.0.0",
+    "rich>=13.0.0",
+    "questionary>=2.0.0",
 ]
 
 [project.scripts]

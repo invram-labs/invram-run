@@ -20,9 +20,23 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from invram_run import __version__ as INVRAM_RUN_VERSION
 from invram_run.doctor import doctor_main, run_doctor
+from invram_run.tui import (
+    HAS_RICH,
+    get_console,
+    render_brand_header,
+    render_code_card,
+    render_inspect_panel,
+    render_ready_card,
+    render_serve_panel,
+    sha256_file_with_progress,
+    tui_confirm,
+    tui_select,
+    tui_text,
+)
 
 DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
 QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2"
+QWEN4_27B_12GB_HF_REPO = "InVRAM-Labs/Qwen4-27B-Dense-12GB-1M"
 MUSE_GLIMMER_12GB_HF_REPO = "InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M"
 DEEPSEEK_V4_HF_REPO = "InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB"
 DEFAULT_MODEL_NAME = "invram-g8d-local"
@@ -35,6 +49,8 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
         "repo": QWEN4_8GB_HF_REPO,
         "label": "Qwen4-35B-A3B 8 GB v1.2 (7.98 GiB VRAM, 9.26 GB download)",
         "vram_band": "8-12 GB GPUs",
+        "min_vram_gb": 7.5,
+        "needs_tag": "Needs 8 GB+",
         "summary": "108.4 tok/s JSON / 96.2 Code on RTX 3060, 0 MB CPU Engram, 50/50 loop-free",
         "base_disk_gb": 9.5,
         "single_edition_no_engram": True,
@@ -44,15 +60,30 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
         "repo": DEFAULT_HF_REPO,
         "label": "Qwen4-35B-A3B 12 GB v1.1.5 (10.76 GiB VRAM, 12.0 GB + optional 10.6 GB Engram)",
         "vram_band": "12-80 GB GPUs",
+        "min_vram_gb": 11.2,
+        "needs_tag": "Needs 12 GB+",
         "summary": "50/50 strict AgentSmoke-50, 58.1% GPQA-Diamond, 1M context",
         "base_disk_gb": 12.2,
         "single_edition_no_engram": False,
+    },
+    {
+        "id": "qwen4-27b-12gb",
+        "repo": QWEN4_27B_12GB_HF_REPO,
+        "label": "Qwen4-27B-Dense 12 GB 1M (11.15 GiB VRAM, 13.9 GB single .g8d)",
+        "vram_band": "12-80 GB GPUs",
+        "min_vram_gb": 11.2,
+        "needs_tag": "Needs 12 GB+",
+        "summary": "27B Dense + 1M context + MTP, 100% HumanEval-32, 45/50 strict AgentSmoke-50",
+        "base_disk_gb": 14.2,
+        "single_edition_no_engram": True,
     },
     {
         "id": "muse-glimmer-12gb",
         "repo": MUSE_GLIMMER_12GB_HF_REPO,
         "label": "Muse-Glimmer-1.5-30B 12 GB 1M (9.17 GiB weights w/ DFlash-2, optional 0-MiB-idle Vision/Video)",
         "vram_band": "12-80 GB GPUs",
+        "min_vram_gb": 11.2,
+        "needs_tag": "Needs 12 GB+",
         "summary": "30B Dense + lossless DFlash-2 + 1M ctx in 12 GB + optional Image/Video sidecar",
         "base_disk_gb": 12.0,
         "single_edition_no_engram": True,
@@ -62,6 +93,8 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
         "repo": DEEPSEEK_V4_HF_REPO,
         "label": "DeepSeek-V4.1-Flash-1214 Max Crush 748B (91.5-94.0 GiB VRAM, ~91 GB + optional 24.3 GB Engram)",
         "vram_band": "96 GB+ GPUs (e.g. RTX PRO 6000)",
+        "min_vram_gb": 90.0,
+        "needs_tag": "Needs 96 GB+",
         "summary": "FULL 1M context (895 MiB FP4 KV) + 3x MTP, 84-99.3 tok/s, 85.98% HumanEval",
         "base_disk_gb": 92.0,
         "single_edition_no_engram": False,
@@ -75,6 +108,9 @@ MODEL_ALIASES: Dict[str, str] = {
     "qwen4-12gb": DEFAULT_HF_REPO,
     "qwen4-12gb-v1.1.5": DEFAULT_HF_REPO,
     "12gb": DEFAULT_HF_REPO,
+    "qwen4-27b-12gb": QWEN4_27B_12GB_HF_REPO,
+    "qwen4-27b": QWEN4_27B_12GB_HF_REPO,
+    "27b": QWEN4_27B_12GB_HF_REPO,
     "muse-glimmer-12gb": MUSE_GLIMMER_12GB_HF_REPO,
     "glimmer-12gb": MUSE_GLIMMER_12GB_HF_REPO,
     "glimmer": MUSE_GLIMMER_12GB_HF_REPO,
@@ -387,31 +423,51 @@ def _fetch_hf_tree(repo_id: str) -> List[Dict[str, Any]]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _download_file_urllib(url: str, dst: pathlib.Path) -> None:
+def _download_file_urllib(url: str, dst: pathlib.Path, *, as_json: bool = False) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_suffix(dst.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": f"invram-run/{INVRAM_RUN_VERSION}"})
     with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as fh:
         total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        last_pct = -5
-        while True:
-            buf = resp.read(1024 * 1024)
-            if not buf:
-                break
-            fh.write(buf)
-            done += len(buf)
-            if total > 0:
-                pct = int((done * 100) // total)
-                if pct >= last_pct + 5 or done == total:
-                    last_pct = pct
-                    print(
-                        f"\r  downloading {dst.name}: {done / 1e6:7.1f} / {total / 1e6:.1f} MB ({pct:3d}%)",
-                        end="",
-                        flush=True,
-                    )
-        if total > 0:
-            print("", flush=True)
+        if HAS_RICH and not as_json and total > 0 and not os.environ.get("NO_COLOR") and os.environ.get("INVRAM_PLAIN_CLI") != "1":
+            from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn, TransferSpeedColumn
+
+            console = get_console()
+            with Progress(
+                TextColumn("[bold cyan]Download[/bold cyan] [white]{task.description}[/white]"),
+                BarColumn(bar_width=28, complete_style="bright_cyan", finished_style="bold green"),
+                DownloadColumn(),
+                TransferSpeedColumn(),
+                TimeRemainingColumn(),
+                console=console,
+            ) as prog:
+                tid = prog.add_task(dst.name, total=total)
+                while True:
+                    buf = resp.read(1024 * 1024)
+                    if not buf:
+                        break
+                    fh.write(buf)
+                    prog.update(tid, advance=len(buf))
+        else:
+            done = 0
+            last_pct = -5
+            while True:
+                buf = resp.read(1024 * 1024)
+                if not buf:
+                    break
+                fh.write(buf)
+                done += len(buf)
+                if total > 0 and not as_json:
+                    pct = int((done * 100) // total)
+                    if pct >= last_pct + 5 or done == total:
+                        last_pct = pct
+                        print(
+                            f"\r  downloading {dst.name}: {done / 1e6:7.1f} / {total / 1e6:.1f} MB ({pct:3d}%)",
+                            end="",
+                            flush=True,
+                        )
+            if total > 0 and not as_json:
+                print("", flush=True)
     tmp.replace(dst)
 
 
@@ -421,8 +477,20 @@ def _download_and_verify_pack(
     engram_tier: str,
     *,
     prefetched_tree: Optional[Sequence[Dict[str, Any]]] = None,
+    as_json: bool = False,
 ) -> Dict[str, Any]:
     """Download model pack + selected Engram tier sidecar from HuggingFace and verify SHA-256."""
+    # Auto-enable fast multi-stream HF downloads (`hf_xet` / `hf_transfer`) when installed
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("hf_transfer") is not None:
+            os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
+        if importlib.util.find_spec("hf_xet") is not None:
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "0")
+    except Exception:
+        pass
+
     model_dir.mkdir(parents=True, exist_ok=True)
     tree = list(prefetched_tree) if prefetched_tree is not None else _fetch_hf_tree(repo_id)
     files = _select_repo_files(tree, engram_tier, repo_id=repo_id)
@@ -436,6 +504,7 @@ def _download_and_verify_pack(
 
     sha_map: Dict[str, str] = {}
     verified: List[Dict[str, Any]] = []
+    console = get_console() if (HAS_RICH and not as_json and not os.environ.get("NO_COLOR") and os.environ.get("INVRAM_PLAIN_CLI") != "1") else None
 
     # Download SHA256SUMS first if present so we can verify every artifact against it too
     ordered = sorted(files, key=lambda x: (0 if "SHA256" in str(x.get("path", "")).upper() else 1, str(x.get("path", ""))))
@@ -450,13 +519,16 @@ def _download_and_verify_pack(
         if not need_dl and exp_size > 0 and dst.stat().st_size != exp_size:
             need_dl = True
         if not need_dl and exp_sha and (fname in sha_map or fname.endswith((".g8d", ".bin", ".safetensors"))):
-            if _sha256_file(dst) != exp_sha:
+            if sha256_file_with_progress(dst, label=fname, as_json=as_json) != exp_sha:
                 need_dl = True
 
         if need_dl:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if hf_hub_download is not None:
-                print(f"  [fetch] {fname} ({exp_size / 1e6:.1f} MB) via huggingface_hub ...", flush=True)
+                if console is not None:
+                    console.print(f"  [bold cyan]↓ Fetch[/bold cyan] [white]{fname}[/white] [dim]({exp_size / 1e6:.1f} MB via huggingface_hub)[/dim]")
+                elif not as_json:
+                    print(f"  [fetch] {fname} ({exp_size / 1e6:.1f} MB) via huggingface_hub ...", flush=True)
                 hf_hub_download(
                     repo_id=repo_id,
                     filename=fname,
@@ -464,9 +536,12 @@ def _download_and_verify_pack(
                 )
             else:
                 url = f"https://huggingface.co/{repo_id}/resolve/main/{fname}"
-                _download_file_urllib(url, dst)
+                _download_file_urllib(url, dst, as_json=as_json)
         else:
-            print(f"  [cached] {fname} (already present)", flush=True)
+            if console is not None:
+                console.print(f"  [green]✓ Cached[/green] [dim]{fname}[/dim]")
+            elif not as_json:
+                print(f"  [cached] {fname} (already present)", flush=True)
 
         if (
             "SHA256" in pathlib.Path(fname).name.upper()
@@ -478,14 +553,21 @@ def _download_and_verify_pack(
         exp_sha = sha_map.get(fname) or sha_map.get(pathlib.Path(fname).name) or (lfs_sha if len(lfs_sha) == 64 else "")
         got_sha = ""
         if exp_sha or fname.endswith((".g8d", ".bin", ".safetensors")):
-            print(f"  [sha256] verifying {fname} ...", end=" ", flush=True)
-            got_sha = _sha256_file(dst)
+            if console is None and not as_json:
+                print(f"  [sha256] verifying {fname} ...", end=" ", flush=True)
+            got_sha = sha256_file_with_progress(dst, label=fname, as_json=as_json)
             if exp_sha and got_sha != exp_sha:
-                print("MISMATCH!", flush=True)
+                if console is not None:
+                    console.print(f"  [bold red]✗ SHA-256 MISMATCH[/bold red] for {fname}")
+                elif not as_json:
+                    print("MISMATCH!", flush=True)
                 raise ValueError(
                     f"SHA-256 verification FAILED for {fname}: got {got_sha}, expected {exp_sha}"
                 )
-            print(f"OK ({got_sha[:12]}...)", flush=True)
+            if console is not None:
+                console.print(f"  [bold green]✓ Verified[/bold green] [white]{fname}[/white] [dim]({got_sha[:12]}...)[/dim]")
+            elif not as_json:
+                print(f"OK ({got_sha[:12]}...)", flush=True)
         verified.append({"file": fname, "bytes": int(dst.stat().st_size), "sha256": got_sha or None})
 
     return {"repo": repo_id, "model_dir": str(model_dir), "files": verified}
@@ -608,8 +690,12 @@ def run_setup_wizard(
     download_fn: Callable[[str, pathlib.Path, str], Dict[str, Any]] = _download_and_verify_pack,
     tree_fn: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Interactive + non-interactive (`--yes`) terminal setup wizard for `invram-run`."""
-    non_interactive = bool(args.yes) or (not sys.stdin.isatty() and input_fn is input)
+    """Interactive + non-interactive (`--yes` / `--non-interactive`) terminal setup wizard for `invram-run`."""
+    non_interactive = (
+        bool(args.yes)
+        or bool(getattr(args, "non_interactive", False))
+        or (not sys.stdin.isatty() and input_fn is input)
+    )
     explicit_repo = resolve_model_repo_alias(getattr(args, "repo", None))
     raw_model_dir = getattr(args, "model_dir", None)
 
@@ -637,34 +723,55 @@ def run_setup_wizard(
         if not args.json:
             print(msg, flush=True)
 
-    _p(f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} Setup Wizard ===")
-    _p(f"Hardware: {gpu_name} ({vram_gb:.1f} GB VRAM) | {host_ram_gb:.1f} GB RAM | {disk_gb:.1f} GB free disk")
+    render_brand_header(
+        INVRAM_RUN_VERSION,
+        subtitle="Setup Wizard",
+        gpu_name=gpu_name,
+        vram_gb=vram_gb,
+        host_ram_gb=host_ram_gb,
+        disk_gb=disk_gb,
+        cuda_ok=bool(doc.get("cuda_available", bool(gpus))),
+        as_json=bool(args.json),
+    )
     if doc.get("engine", {}).get("errors"):
         for err in doc["engine"]["errors"]:
             _p(f"  [!] {err}")
 
-    # 0. Choose Flagship Model Release (auto-recommended by detected GPU VRAM when --model/--repo is omitted)
+    # Screen 1 — Model Picker (arrow-key TUI + 1-N fallback, green RECOMMENDED badge, dimmed VRAM-exceeded models)
     if explicit_repo is not None:
         repo_id = explicit_repo
     elif non_interactive:
         repo_id = rec_repo
     else:
-        _p("\nChoose Model Release (--model, 100% True In-VRAM):")
-        default_m_idx = 1
-        for i, mspec in enumerate(MODEL_CATALOG, start=1):
+        m_choices: List[Dict[str, Any]] = []
+        for mspec in MODEL_CATALOG:
             is_rec = mspec["repo"] == rec_repo
+            min_v = float(mspec.get("min_vram_gb") or 0.0)
+            too_big = vram_gb > 0.0 and vram_gb < min_v
             if is_rec:
-                default_m_idx = i
-            tag = f" (Recommended for your {vram_disp} GPU)" if is_rec else ""
-            _p(f"  [{i}] {mspec['label']}{tag}")
-            _p(f"      {mspec['summary']} [{mspec['vram_band']}]")
-        raw_m = input_fn(f"Select model [1-{len(MODEL_CATALOG)}] (default {default_m_idx}): ").strip().lower()
-        if not raw_m:
-            repo_id = rec_repo
-        elif raw_m.isdigit() and 1 <= int(raw_m) <= len(MODEL_CATALOG):
-            repo_id = MODEL_CATALOG[int(raw_m) - 1]["repo"]
-        else:
-            repo_id = resolve_model_repo_alias(raw_m) or rec_repo
+                badge = f"★ RECOMMENDED FOR YOUR {vram_disp} GPU"
+            elif too_big:
+                badge = str(mspec.get("needs_tag") or f"Needs {int(min_v)} GB+")
+            else:
+                badge = str(mspec.get("vram_band") or "")
+            m_choices.append(
+                {
+                    "value": mspec["repo"],
+                    "label": mspec["label"],
+                    "detail": mspec["summary"],
+                    "badge": badge,
+                    "dim": too_big,
+                }
+            )
+        picked = tui_select(
+            "Step 1/5 · Choose Model Release (100% True In-VRAM):",
+            m_choices,
+            default_value=rec_repo,
+            input_fn=input_fn,
+            non_interactive=non_interactive,
+            as_json=bool(args.json),
+        )
+        repo_id = resolve_model_repo_alias(picked) or rec_repo
 
     if raw_model_dir:
         model_dir = pathlib.Path(raw_model_dir).expanduser().resolve()
@@ -675,7 +782,9 @@ def run_setup_wizard(
 
     prefetched_tree: Optional[List[Dict[str, Any]]] = None
     is_dsv4 = is_deepseek_v4_hf_repo(repo_id)
-    is_single_qwen8 = is_single_edition_qwen4_hf_repo(repo_id)
+    is_single_qwen8 = is_single_edition_qwen4_hf_repo(repo_id) or (
+        repo_id in (MUSE_GLIMMER_12GB_HF_REPO, QWEN4_27B_12GB_HF_REPO)
+    )
     if not is_dsv4 and not is_single_qwen8 and tree_fn is not None:
         try:
             prefetched_tree = tree_fn(repo_id)
@@ -704,7 +813,7 @@ def run_setup_wizard(
     else:
         rec_tier = recommend_engram_tier(host_ram_gb)
 
-    # 1. Choose Knowledge / Engram Pack (0 MiB VRAM)
+    # Screen 2 — Engram / Pack Picker (0 MiB VRAM)
     req_engram = args.engram
     if is_dsv4:
         if req_engram == "auto" or (req_engram is None and non_interactive):
@@ -714,26 +823,29 @@ def run_setup_wizard(
         elif req_engram == "full":
             chosen_engram = "ram"
         else:
-            _p("\nDeepSeek-V4.1 Engram Mode (--engram, 0 MiB VRAM):")
-            default_idx = 1
-            for i, spec in enumerate(DEEPSEEK_V4_ENGRAM_SPECS, start=1):
-                is_rec = spec["id"] == rec_tier
-                if is_rec:
-                    default_idx = i
-                tag = f" (Recommended for your {ram_disp} RAM)" if is_rec else ""
-                _p(f"  [{i}] {spec['id']:<4} ({spec['size_label']:<8}) — {spec['summary']}{tag}")
-            raw = input_fn(f"Select [1-3] (default {default_idx} = {rec_tier}): ").strip().lower()
-            if not raw:
-                chosen_engram = rec_tier
-            elif raw in ("1", "2", "3"):
-                chosen_engram = DEEPSEEK_V4_ENGRAM_SPECS[int(raw) - 1]["id"]
-            elif raw in ("ram", "nvme", "none"):
-                chosen_engram = raw
-            else:
-                chosen_engram = rec_tier
+            e_choices = [
+                {
+                    "value": spec["id"],
+                    "label": f"{spec['id'].upper():<4} ({spec['size_label']})",
+                    "detail": spec["summary"],
+                    "badge": f"★ RECOMMENDED FOR {ram_disp} RAM" if spec["id"] == rec_tier else spec["ram_band"],
+                    "dim": False,
+                }
+                for spec in DEEPSEEK_V4_ENGRAM_SPECS
+            ]
+            picked_e = tui_select(
+                "Step 2/5 · DeepSeek-V4.1 Engram Mode (0 MiB VRAM):",
+                e_choices,
+                default_value=rec_tier,
+                input_fn=input_fn,
+                non_interactive=non_interactive,
+                as_json=bool(args.json),
+            )
+            chosen_engram = picked_e if picked_e in ("ram", "nvme", "none") else rec_tier
     elif is_single_qwen8:
         chosen_engram = "none"
-        _p("\nPack Mode: Self-contained single-file Zero-Engram (9.26 GB, 0 MB CPU RAM overhead).")
+        if not args.json:
+            _p("  ✓ Pack Mode: Self-contained single-file Zero-Engram (0 MB CPU RAM overhead).")
     else:
         if req_engram == "auto" or (req_engram is None and non_interactive):
             chosen_engram = rec_tier
@@ -742,25 +854,27 @@ def run_setup_wizard(
         elif req_engram in ("ram", "nvme"):
             chosen_engram = "full"
         else:
-            _p("\nChoose Pack (--engram, CPU-pinned, 0 MiB VRAM):")
-            default_idx = 1
-            for i, spec in enumerate(ENGRAM_TIER_SPECS, start=1):
-                is_rec = spec["id"] == rec_tier
-                if is_rec:
-                    default_idx = i
-                tag = f" (Recommended for your {ram_disp} RAM)" if is_rec else ""
-                _p(f"  [{i}] {spec['id']:<4} ({spec['size_label']:<8}) — {spec['summary']}{tag}")
-            raw = input_fn(f"Select [1-2] (default {default_idx} = {rec_tier}): ").strip().lower()
-            if not raw:
-                chosen_engram = rec_tier
-            elif raw in ("1", "2"):
-                chosen_engram = ENGRAM_TIER_SPECS[int(raw) - 1]["id"]
-            elif raw in ("none", "full"):
-                chosen_engram = raw
-            else:
-                chosen_engram = rec_tier
+            e_choices = [
+                {
+                    "value": spec["id"],
+                    "label": f"{spec['id'].upper():<4} ({spec['size_label']})",
+                    "detail": spec["summary"],
+                    "badge": f"★ RECOMMENDED FOR {ram_disp} RAM" if spec["id"] == rec_tier else spec["ram_band"],
+                    "dim": False,
+                }
+                for spec in ENGRAM_TIER_SPECS
+            ]
+            picked_e = tui_select(
+                "Step 2/5 · Choose Knowledge / Engram Pack (CPU-pinned, 0 MiB VRAM):",
+                e_choices,
+                default_value=rec_tier,
+                input_fn=input_fn,
+                non_interactive=non_interactive,
+                as_json=bool(args.json),
+            )
+            chosen_engram = picked_e if picked_e in ("none", "full") else rec_tier
 
-    # 2. Smart 1-line runtime toggles
+    # Smart runtime toggles
     loop_escape = str(args.loop_escape or "rollback")
     park_mode = str(args.park or "ram")
     ram_budget = str(args.ram_budget or "auto")
@@ -771,52 +885,83 @@ def run_setup_wizard(
 
     if not non_interactive:
         if not is_dsv4:
-            ans_loop = input_fn(f"\nAnti-loop thinking guard (--loop-escape {loop_escape}) [Y/n]: ").strip().lower()
-            if ans_loop in ("n", "no", "off"):
+            if not tui_confirm(
+                f"Anti-loop thinking guard (--loop-escape {loop_escape})?",
+                default=(loop_escape != "off"),
+                input_fn=input_fn,
+                non_interactive=non_interactive,
+                as_json=bool(args.json),
+            ):
                 loop_escape = "off"
-            ans_pk = input_fn(f"Idle GPU memory parking (--park {park_mode}, frees VRAM when idle) [Y/n]: ").strip().lower()
-            if ans_pk in ("n", "no", "none"):
+            if not tui_confirm(
+                f"Idle GPU memory parking (--park {park_mode}, frees VRAM when idle)?",
+                default=(park_mode != "none"),
+                input_fn=input_fn,
+                non_interactive=non_interactive,
+                as_json=bool(args.json),
+            ):
                 park_mode = "none"
-        ans_port = input_fn(f"Server port [{port}]: ").strip()
+        ans_port = tui_text(
+            "Server port",
+            default=str(port),
+            input_fn=input_fn,
+            non_interactive=non_interactive,
+            as_json=bool(args.json),
+        )
         if ans_port.isdigit() and 1 <= int(ans_port) <= 65535:
             port = int(ans_port)
 
-    # 3. Choose coding/chat client for copy-paste snippet
+    # Screen 4 (chosen before download so wizard is uninterrupted) — Client Picker (1-7)
     req_client = args.client
     if req_client is not None:
         chosen_client = req_client
     elif non_interactive:
         chosen_client = "claude-code"
     else:
-        _p("\nChoose your client for copy-paste setup config:")
-        for i, (_, label) in enumerate(CLIENT_CHOICES, start=1):
-            _p(f"  [{i}] {label}")
-        raw_c = input_fn("Select [1-7] (default 1 = Claude Code): ").strip().lower()
-        if not raw_c:
-            chosen_client = "claude-code"
-        elif raw_c.isdigit() and 1 <= int(raw_c) <= len(CLIENT_CHOICES):
-            chosen_client = CLIENT_CHOICES[int(raw_c) - 1][0]
-        elif any(raw_c == cid for cid, _ in CLIENT_CHOICES):
-            chosen_client = raw_c
-        else:
-            chosen_client = "claude-code"
+        c_choices = [
+            {
+                "value": cid,
+                "label": label,
+                "detail": "",
+                "badge": "Default" if cid == "claude-code" else "",
+                "dim": cid == "none",
+            }
+            for cid, label in CLIENT_CHOICES
+        ]
+        picked_c = tui_select(
+            "Step 4/5 · Choose your coding/chat client for copy-paste config:",
+            c_choices,
+            default_value="claude-code",
+            input_fn=input_fn,
+            non_interactive=non_interactive,
+            as_json=bool(args.json),
+        )
+        chosen_client = picked_c if any(picked_c == cid for cid, _ in CLIENT_CHOICES) else "claude-code"
 
-    # 4. Disk check + Download & SHA-256 verify
+    # Screen 3 — Disk check + Download & SHA-256 verify with live progress bars
+    cat_spec = next((m for m in MODEL_CATALOG if m["repo"] == repo_id), None)
+    base_gb = float(cat_spec["base_disk_gb"]) if cat_spec else 12.2
     if is_dsv4:
         tier_extra_gb = next((s["extra_gb"] for s in DEEPSEEK_V4_ENGRAM_SPECS if s["id"] == chosen_engram), 0.0)
         est_need_gb = round(92.0 + tier_extra_gb, 1)
     elif is_single_qwen8:
-        est_need_gb = 9.5
+        est_need_gb = base_gb
     else:
         tier_extra_gb = next((s["extra_gb"] for s in ENGRAM_TIER_SPECS if s["id"] == chosen_engram), 0.0)
-        est_need_gb = round(12.2 + tier_extra_gb, 1)
+        est_need_gb = round(base_gb + tier_extra_gb, 1)
     download_info: Dict[str, Any] = {"skipped": bool(args.no_download), "files": []}
     if not args.no_download:
         if disk_gb > 0.0 and disk_gb < est_need_gb:
             _p(f"\n[!] Warning: ~{est_need_gb:.1f} GB needed, {disk_gb:.1f} GB free at {model_dir}.")
-        _p(f"\nDownloading & SHA-256 verifying {repo_id} (engram={chosen_engram}) -> {model_dir} ...")
-        if download_fn is _download_and_verify_pack and prefetched_tree is not None:
-            download_info = _download_and_verify_pack(repo_id, model_dir, chosen_engram, prefetched_tree=prefetched_tree)
+        _p(f"\nStep 3/5 · Downloading & SHA-256 verifying {repo_id} (engram={chosen_engram}) -> {model_dir} ...")
+        if download_fn is _download_and_verify_pack:
+            download_info = _download_and_verify_pack(
+                repo_id,
+                model_dir,
+                chosen_engram,
+                prefetched_tree=prefetched_tree,
+                as_json=bool(args.json),
+            )
         else:
             download_info = download_fn(repo_id, model_dir, chosen_engram)
 
@@ -880,26 +1025,48 @@ def run_setup_wizard(
     except Exception:
         pass
 
+    # Screen 5 — Ready Summary Card + Syntax-Highlighted Code Box + Launch Confirmation
     if args.json:
         print(json.dumps(summary, indent=2), flush=True)
     else:
-        _p("\n=== Ready! ===")
-        _p(f"Start server:\n  {serve_cmd_str}\n")
-        _p(f"Client config ({chosen_client}):\n{client_snippet}\n")
+        render_ready_card(
+            model_name=model_name,
+            repo_id=repo_id,
+            model_dir=str(model_dir),
+            engram_tier=chosen_engram,
+            host=host,
+            port=port,
+            max_seq_len=eff_setup_max_seq_len,
+            serve_cmd_str=serve_cmd_str,
+            client_label=chosen_client,
+            client_snippet=client_snippet,
+            as_json=False,
+        )
 
     should_launch = False
     if getattr(args, "launch", False):
         should_launch = True
     elif not non_interactive and not getattr(args, "no_launch", False) and not args.no_download:
-        ans_go = input_fn("Launch invram-run serve now? [Y/n]: ").strip().lower()
-        should_launch = ans_go in ("", "y", "yes")
+        should_launch = tui_confirm(
+            "Launch invram-run serve now?",
+            default=True,
+            input_fn=input_fn,
+            non_interactive=non_interactive,
+            as_json=bool(args.json),
+        )
 
     if should_launch:
         return cli_main(serve_cmd[1:]), summary
     return 0, summary
 
 
-def _inspect_g8d(path: str) -> int:
+def _emit_inspect(summary: Dict[str, Any], as_json: bool) -> int:
+    if as_json or not render_inspect_panel(summary, INVRAM_RUN_VERSION):
+        print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _inspect_g8d(path: str, as_json: bool = False) -> int:
     from invram_run._engine.serving.cpro_loader import is_cpro_pack_path, resolve_cpro_manifest  # type: ignore
     from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
         is_deepseek_v4_pack_path,
@@ -907,8 +1074,7 @@ def _inspect_g8d(path: str) -> int:
     )
 
     if is_deepseek_v4_pack_path(path):
-        print(json.dumps(summarize_deepseek_v4_pack(path), indent=2))
-        return 0
+        return _emit_inspect(summarize_deepseek_v4_pack(path), as_json)
 
     if is_cpro_pack_path(path):
         cpro_dir, manifest = resolve_cpro_manifest(path)
@@ -942,8 +1108,7 @@ def _inspect_g8d(path: str) -> int:
                 for fn in ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json")
             ),
         }
-        print(json.dumps(summary, indent=2))
-        return 0
+        return _emit_inspect(summary, as_json)
 
     from invram_run._engine.format.g8d import (  # type: ignore
         has_experts_slab_header,
@@ -975,8 +1140,7 @@ def _inspect_g8d(path: str) -> int:
         "num_tensors": len(specs),
         "total_payload_bytes": sum(s.nbytes for s in specs.values()),
     }
-    print(json.dumps(summary, indent=2))
-    return 0
+    return _emit_inspect(summary, as_json)
 
 
 def cli_main(argv: Optional[List[str]] = None) -> int:
@@ -991,9 +1155,18 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
 
     p_ins = sub.add_parser("inspect", help="Validate and inspect a .g8d v1/v1.1/v1.1.5 checkpoint header (zero pickle)")
     p_ins.add_argument("path", type=str, help="Path to .g8d checkpoint file")
+    p_ins.add_argument("--json", action="store_true", default=False, help="Emit raw JSON output")
 
     p_set = sub.add_parser("setup", help="Interactive hardware-aware setup wizard (also supports --yes for agents)")
-    p_set.add_argument("-y", "--yes", action="store_true", default=False, help="Non-interactive mode using smart hardware defaults")
+    p_set.add_argument(
+        "-y",
+        "--yes",
+        "--non-interactive",
+        dest="yes",
+        action="store_true",
+        default=False,
+        help="Non-interactive mode using smart hardware defaults",
+    )
     p_set.add_argument(
         "--engram",
         type=str,
@@ -1009,7 +1182,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         dest="repo",
         type=str,
         default=None,
-        help="HuggingFace model repo ID or alias (qwen4-8gb, qwen4-12gb, deepseek-v4.1; omit for GPU-aware auto-recommendation)",
+        help="HuggingFace model repo ID or alias (qwen4-8gb, qwen4-12gb, qwen4-27b-12gb, muse-glimmer-12gb, deepseek-v4.1; omit for GPU-aware auto-recommendation)",
     )
     p_set.add_argument(
         "--model-dir",
@@ -1147,7 +1320,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "doctor":
         return doctor_main(as_json=bool(args.json))
     if args.cmd == "inspect":
-        return _inspect_g8d(args.path)
+        return _inspect_g8d(args.path, as_json=bool(args.json))
     if args.cmd == "setup":
         if args.max_seq_len is not None and int(args.max_seq_len) < 256:
             parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")
@@ -1176,15 +1349,15 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             except Exception:
                 is_dsv4_serve = False
         if is_dsv4_serve and eff_engram == "auto" and sys.stdin.isatty():
-            print(
-                "\nDeepSeek-V4.1 Engram Mode (0 MiB VRAM):\n"
-                "  [1] ram  — mmap + MADV_WILLNEED CPU-pinned RAM (~24.3 GB, fastest)\n"
-                "  [2] nvme — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)\n"
-                "  [3] none — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)",
-                flush=True,
+            eff_engram = tui_select(
+                "DeepSeek-V4.1 Engram Mode (0 MiB VRAM):",
+                [
+                    ("ram", "RAM  — mmap + MADV_WILLNEED CPU-pinned RAM (~24.3 GB, fastest)", "★ FASTEST", False),
+                    ("nvme", "NVMe — direct NVMe SSD mmap (MADV_RANDOM, minimal RAM)", "LOW RAM", False),
+                    ("none", "None — Zero-Engram fast bypass (0 GB RAM/NVMe, 0 ms)", "0 GB", False),
+                ],
+                default_idx=0,
             )
-            pick = input("Select Engram mode [1-3] (default 1 = ram): ").strip().lower()
-            eff_engram = {"1": "ram", "ram": "ram", "2": "nvme", "nvme": "nvme", "3": "none", "none": "none"}.get(pick, "ram")
         eff_max_seq_len = (
             int(args.max_seq_len)
             if args.max_seq_len is not None
@@ -1212,17 +1385,46 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         )
         srv = make_invram_run_server(args.host, args.port, state)
         pub = state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs"
-        print(
-            f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} (Free Local Binary, Patent Pending — https://invram.ai) ===\n"
-            f"[invram-run] Serving {state.model_name} (format={state.pack_format}, publisher={pub}) on http://{args.host}:{args.port}\n"
-            f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} max_seq_len={state.max_seq_len} kv_cache={state.kv_cache_dtype} "
-            f"prefill_keep={state.prefill_keep_ratio:.2f} "
-            f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
-            f"engram={state.engram_tier}({state.engram_device}) tablefree={state.tablefree} park={state.park_mode} "
-            f"presence_penalty={state.presence_penalty:.2f} repetition_penalty={state.repetition_penalty:.2f} | "
-            f"OpenAI /v1/chat/completions + Anthropic /v1/messages SSE + PrefixHashRing",
-            flush=True,
+        vram_alloc_gib: Optional[float] = None
+        try:
+            import torch  # type: ignore
+
+            if torch.cuda.is_available():
+                vram_alloc_gib = float(torch.cuda.memory_allocated()) / float(1024**3)
+        except Exception:
+            vram_alloc_gib = None
+        has_vis = bool(
+            getattr(state, "has_vision", False)
+            or (isinstance(getattr(state, "g8d_meta", None), dict) and state.g8d_meta.get("has_vision"))
         )
+        if not render_serve_panel(
+            version=INVRAM_RUN_VERSION,
+            model_name=state.model_name,
+            pack_format=state.pack_format,
+            publisher=pub,
+            host=args.host,
+            port=int(args.port),
+            max_seq_len=int(state.max_seq_len),
+            kv_cache_dtype=str(state.kv_cache_dtype),
+            engram_tier=str(state.engram_tier),
+            engram_device=str(state.engram_device),
+            park_mode=str(state.park_mode),
+            enable_thinking=bool(state.enable_thinking),
+            loop_escape_mode=str(state.loop_escape_mode),
+            has_vision=has_vis,
+            vram_alloc_gib=vram_alloc_gib,
+        ):
+            print(
+                f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} (Free Local Binary, Patent Pending — https://invram.ai) ===\n"
+                f"[invram-run] Serving {state.model_name} (format={state.pack_format}, publisher={pub}) on http://{args.host}:{args.port}\n"
+                f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} max_seq_len={state.max_seq_len} kv_cache={state.kv_cache_dtype} "
+                f"prefill_keep={state.prefill_keep_ratio:.2f} "
+                f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
+                f"engram={state.engram_tier}({state.engram_device}) tablefree={state.tablefree} park={state.park_mode} "
+                f"presence_penalty={state.presence_penalty:.2f} repetition_penalty={state.repetition_penalty:.2f} | "
+                f"OpenAI /v1/chat/completions + Anthropic /v1/messages SSE + PrefixHashRing",
+                flush=True,
+            )
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

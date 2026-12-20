@@ -203,5 +203,13 @@ def doctor_main(as_json: bool = False) -> int:
     if as_json:
         print(json.dumps(rep, indent=2))
     else:
-        print(format_doctor_report(rep))
+        rendered = False
+        try:
+            from invram_run.tui import render_doctor_panel
+
+            rendered = render_doctor_panel(rep)
+        except Exception:
+            rendered = False
+        if not rendered:
+            print(format_doctor_report(rep))
     return 0 if rep["engine"]["compiled_engine_present"] else 0
