@@ -1,4 +1,4 @@
-# `invram-run` Setup Guide (`v0.2.15`)
+# `invram-run` Setup Guide (`v0.2.16`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for single-GPU local, personal, research, and internal use; **Patent Pending** — see [LICENSE](LICENSE); commercial inquiries & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -93,6 +93,7 @@ invram-run serve \
 <summary>Flags & tuning options (--open, --max-seq-len, --kv-cache, --engram, --park ram, --loop-escape, --no-think)</summary>
 
 - **`--open` & Web Dashboard (`GET /`, `GET /v1/invram/stats`):** Auto-opens the 100% offline zero-egress WebUI in your default browser; polls `/health` and `/v1/invram/stats` locally for VRAM, throughput, active KV MiB, prefix-cache hits, and speculative decode multiplier.
+- **Demand-Paged KV & Coding-Agent Suffix Caching (`v0.2.16+`):** Allocates KV cache pages lazily on demand (saving up to `1.32 GiB` of startup VRAM on long-context packs) and accelerates repetitive multi-turn coding/edit loops automatically.
 - **`--max-seq-len` & `--kv-cache` (DeepSeek-V4.1):** Defaults to `--max-seq-len 1048576 --kv-cache fp4` (`895 MiB` bit-exact MLA KV, `94.02 GiB` total VRAM with all `43` layers + `3× MTP`). Pass `--max-seq-len 8192` if you prefer `93.15 GiB` VRAM.
 - **`--engram ram|nvme|none`:** `ram` keeps the `24.32 GiB` crushed DeepSeek Engram in host RAM (`0 MiB` VRAM, recommended on `>= 48 GB` RAM); `nvme` streams from NVMe if `< 48 GB` RAM; `none` runs pure GPU-only (`90.7 GiB`).
 - **`12 GB` vs. `16 GB+` GPUs (Qwen4):** Tiered KV activates automatically on `<= 14.5 GB` cards (`11.51 GiB` VRAM / `4.03 GiB` steady RAM at `~1M` on RTX 3060); pure-VRAM KV activates automatically on `>= 16 GB` cards.

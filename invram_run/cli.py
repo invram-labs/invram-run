@@ -331,7 +331,6 @@ def _select_repo_files(
         "processor_config.json",
         "video_preprocessor_config.json",
         "qwen4_detector.py",
-        "cpro_manifest.json",
         "deepseek_v4_manifest.json",
         "sharded_manifest.json",
         "LICENSE",
@@ -381,10 +380,6 @@ def _select_repo_files(
     tier_prefixes = {
         "full": ("engram_full", "engram_int4", "engram_int8", "engram_"),
     }
-    has_cpro_manifest = any(
-        item.get("type") == "file" and str(item.get("path", "")) == "cpro_manifest.json"
-        for item in repo_files
-    )
     selected: List[Dict[str, Any]] = []
     g8d_candidates: List[Dict[str, Any]] = []
     for item in repo_files:
@@ -395,9 +390,6 @@ def _select_repo_files(
             continue
         low = rpath.lower()
         if rpath in core_exact:
-            selected.append(item)
-            continue
-        if has_cpro_manifest and low.endswith(".safetensors"):
             selected.append(item)
             continue
         if low.endswith(".g8d"):
@@ -1285,7 +1277,6 @@ def _collect_g8d_config_warnings(
 
 
 def _inspect_g8d(path: str, as_json: bool = False) -> int:
-    from invram_run._engine.serving.cpro_loader import is_cpro_pack_path, resolve_cpro_manifest  # type: ignore
     from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
         is_deepseek_v4_pack_path,
         summarize_deepseek_v4_pack,
@@ -1293,40 +1284,6 @@ def _inspect_g8d(path: str, as_json: bool = False) -> int:
 
     if is_deepseek_v4_pack_path(path):
         return _emit_inspect(summarize_deepseek_v4_pack(path), as_json)
-
-    if is_cpro_pack_path(path):
-        cpro_dir, manifest = resolve_cpro_manifest(path)
-        layers = manifest.get("layers") or {}
-        g2d_n = sum(1 for sp in layers.values() if str(sp.get("fmt", "")).lower() == "g2d256")
-        fp8_n = sum(1 for sp in layers.values() if str(sp.get("fmt", "")).lower() == "fp8")
-        w8_n = sum(1 for sp in layers.values() if str(sp.get("fmt", "")).lower() in ("int8", "w8a16"))
-        shards = sorted(set((manifest.get("weight_map") or {}).values()))
-        total_bytes = sum((cpro_dir / sf).stat().st_size for sf in shards if (cpro_dir / sf).is_file())
-        summary = {
-            "pack_dir": str(cpro_dir),
-            "manifest_file": str(cpro_dir / "cpro_manifest.json"),
-            "pack_format": "cpro",
-            "format_version": manifest.get("format", "GAUSS-v2-Dense"),
-            "source_model": manifest.get("source_model"),
-            "publisher": manifest.get("publisher", "InVRAM Labs"),
-            "kv_mode": manifest.get("kv_mode", "BF16"),
-            "tied_lm_head": bool(manifest.get("tied_lm_head", False)),
-            "g2d256_layers": g2d_n,
-            "fp8_layers": fp8_n,
-            "w8a16_layers": w8_n,
-            "total_quant_layers": len(layers),
-            "num_shards": len(shards),
-            "total_shard_bytes": total_bytes,
-            "bf16_gb": manifest.get("bf16_gb"),
-            "packed_gb": manifest.get("packed_gb") or round(total_bytes / 1e9, 3),
-            "compression_ratio": manifest.get("compression_ratio"),
-            "has_config": (cpro_dir / "config.json").is_file(),
-            "has_tokenizer": any(
-                (cpro_dir / fn).is_file()
-                for fn in ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json")
-            ),
-        }
-        return _emit_inspect(summary, as_json)
 
     from invram_run._engine.format.g8d import (  # type: ignore
         has_experts_slab_header,
@@ -1636,7 +1593,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             kv_cache_dtype=str(args.kv_cache),
         )
         srv = make_invram_run_server(args.host, args.port, state)
-        pub = state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs"
+        pub = state.g8d_meta.get("publisher") or "InVRAM Labs"
         vram_alloc_gib: Optional[float] = None
         try:
             import torch  # type: ignore

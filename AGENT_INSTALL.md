@@ -1,9 +1,9 @@
-# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.15+`)
+# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.16+`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (**Patent Pending** — see [LICENSE](LICENSE); free for single-GPU local/personal/research/internal use; commercial inquiries: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 > **For Coding Agents (Claude Code, Cursor, Codex, Hermes, Antigravity, ChatGPT):**
-> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-1M` or `12GB-1M`)**, **Qwen4-27B-Dense (`12GB-1M`)**, **Muse-Glimmer-1.5-30B (`12GB-1M` + optional Image/Video vision)**, and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.15+`), download and verify signed weights, start the local OpenAI + Anthropic inference server (with built-in 100% offline Web Dashboard at `GET /`), and verify `/health` + `/v1/invram/stats` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
+> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-1M` or `12GB-1M`)**, **Qwen4-27B-Dense (`12GB-1M`)**, **Muse-Glimmer-1.5-30B (`12GB-1M` + optional Image/Video vision)**, and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.16+`), download and verify signed weights, start the local OpenAI + Anthropic inference server (with built-in 100% offline Web Dashboard at `GET /`, demand-paged KV `-1.32 GiB` boot savings, and coding-agent suffix caching), and verify `/health` + `/v1/invram/stats` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
 
 ---
 
@@ -56,7 +56,7 @@ Before installing or downloading weights, ask the user to choose (or accept the 
 
 ---
 
-## Step 3 — Install `invram-run` (`v0.2.15+`) & Run `doctor`
+## Step 3 — Install `invram-run` (`v0.2.16+`) & Run `doctor`
 
 Install inside a clean virtual environment (Python `3.10`–`3.13`). `invram-run>=0.2.12` bundles `hf-xet`, `huggingface-hub`, `rich`, and `questionary` automatically for fast multi-stream Hugging Face downloads:
 
@@ -156,7 +156,7 @@ invram-run serve \
   --port 8088
 ```
 
-Verified CLI flags (`v0.2.15`):
+Verified CLI flags (`v0.2.16`):
 ```text
 invram-run doctor [--json]
 invram-run inspect <pack_dir_or_model_g8d> [--json]

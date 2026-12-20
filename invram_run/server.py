@@ -20,11 +20,6 @@ from invram_run._engine.serving.prefix_ring import (  # type: ignore
     PrefixHashRing,
     normalize_messages_strip_think,
 )
-from invram_run._engine.serving.cpro_loader import (  # type: ignore
-    NativeDenseCproRuntime,
-    is_cpro_pack_path,
-    resolve_cpro_manifest,
-)
 from invram_run._engine.serving.deepseek_v4_loader import (  # type: ignore
     MultiShardG8DStreamLoader,
     is_deepseek_v4_pack_path,
@@ -187,7 +182,6 @@ class LocalInferenceState:
         self.pack_dir: Optional[pathlib.Path] = None
         self.g8d_path: Optional[pathlib.Path] = None
         self.pack_format: str = "none"
-        self.cpro_manifest: Dict[str, Any] = {}
         self.pack_info: Dict[str, Any] = {}
         self.model_name = model_name
         self.upstream_url = upstream_url
@@ -234,43 +228,7 @@ class LocalInferenceState:
         self._generating: bool = False
 
         if self.model_path is not None:
-            if is_cpro_pack_path(self.model_path):
-                cpro_dir, manifest = resolve_cpro_manifest(self.model_path)
-                self.pack_format = "cpro"
-                self.pack_dir = cpro_dir
-                self.cpro_manifest = manifest
-                self.tablefree = True
-                self.engram_tier = "none"
-                self.pack_info = {
-                    "pack_dir": cpro_dir,
-                    "format": "cpro",
-                    "has_g8d": False,
-                    "has_cpro": True,
-                    "has_config": (cpro_dir / "config.json").is_file(),
-                    "has_tokenizer": any(
-                        (cpro_dir / fn).is_file()
-                        for fn in ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json")
-                    ),
-                    "tablefree": True,
-                    "engram_tiers": [],
-                    "has_engram_int4": False,
-                    "has_vision": False,
-                    "has_mixed_experts": False,
-                }
-                if model_name == "invram-g8d-local":
-                    self.model_name = cpro_dir.name
-                if load_native_weights and self._generate_fn is None and self.upstream_url is None:
-                    self._native_runtime = NativeDenseCproRuntime(
-                        cpro_dir=cpro_dir,
-                        default_presence_penalty=self.presence_penalty,
-                        default_repetition_penalty=self.repetition_penalty,
-                        default_enable_thinking=self.enable_thinking,
-                        default_loop_escape=self.loop_escape_mode,
-                        default_loop_cliff_tokens=self.loop_cliff_tokens,
-                        park_mode=self.park_mode,
-                    )
-                    self._generate_fn = self._native_runtime.generate_stream
-            elif is_deepseek_v4_pack_path(self.model_path):
+            if is_deepseek_v4_pack_path(self.model_path):
                 if max_seq_len is None:
                     self.max_seq_len = 1048576
                 ds_info = summarize_deepseek_v4_pack(self.model_path)
@@ -770,7 +728,7 @@ def make_invram_run_server(
                         "status": "ok",
                         "engine": "invram-run",
                         "pack_format": state.pack_format,
-                        "publisher": state.g8d_meta.get("publisher") or state.cpro_manifest.get("publisher") or "InVRAM Labs",
+                        "publisher": state.g8d_meta.get("publisher") or "InVRAM Labs",
                         "model": state.model_name,
                         "gear": state.gear,
                         "ram_budget": state.ram_budget,
@@ -795,8 +753,7 @@ def make_invram_run_server(
                         "vision_available": bool(vis_st.get("available")),
                         "vision_vram_mb": float(vis_st.get("vision_vram_mb", 0.0)),
                         "g8d_loaded": bool(state.g8d_meta),
-                        "cpro_loaded": bool(state.cpro_manifest),
-                        "cpro_stats": rt.get_stats() if (rt is not None and hasattr(rt, "get_stats")) else None,
+                        "runtime_stats": rt.get_stats() if (rt is not None and hasattr(rt, "get_stats")) else None,
                         "pack_dir": str(state.pack_dir) if state.pack_dir else None,
                         "g8d_file": str(state.g8d_path) if state.g8d_path else None,
                         "engram_tier": state.engram_tier,
