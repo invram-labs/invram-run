@@ -480,12 +480,11 @@ def _download_and_verify_pack(
     as_json: bool = False,
 ) -> Dict[str, Any]:
     """Download model pack + selected Engram tier sidecar from HuggingFace and verify SHA-256."""
-    # Auto-enable fast multi-stream HF downloads (`hf_xet` / `hf_transfer`) when installed
+    # Auto-enable fast multi-stream HF Xet downloads when `hf_xet` is available
+    os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
     try:
         import importlib.util
 
-        if importlib.util.find_spec("hf_transfer") is not None:
-            os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
         if importlib.util.find_spec("hf_xet") is not None:
             os.environ.setdefault("HF_HUB_DISABLE_XET", "0")
     except Exception:
