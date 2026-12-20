@@ -35,9 +35,9 @@ from invram_run.tui import (
 )
 
 DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
-QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2"
-QWEN4_27B_12GB_HF_REPO = "InVRAM-Labs/Qwen4-27B-Dense-12GB-1M"
-MUSE_GLIMMER_12GB_HF_REPO = "InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M"
+QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M"
+QWEN4_27B_12GB_HF_REPO = "InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M"
+MUSE_GLIMMER_12GB_HF_REPO = "InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M"
 DEEPSEEK_V4_HF_REPO = "InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB"
 DEFAULT_MODEL_NAME = "invram-g8d-local"
 DEFAULT_MAX_SEQ_LEN = 8192
@@ -47,18 +47,18 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
     {
         "id": "qwen4-8gb",
         "repo": QWEN4_8GB_HF_REPO,
-        "label": "Qwen4-35B-A3B 8 GB v1.2 (7.98 GiB VRAM, 9.26 GB download)",
+        "label": "Qwen4-35B-A3B Gauss8D 8 GB 1M (7.98 GiB VRAM, 9.26 GB download)",
         "vram_band": "8-12 GB GPUs",
         "min_vram_gb": 7.5,
         "needs_tag": "Needs 8 GB+",
-        "summary": "108.4 tok/s JSON / 96.2 Code on RTX 3060, 0 MB CPU Engram, 50/50 loop-free",
+        "summary": "108.4 tok/s JSON / 96.2 Code on RTX 3060, 0 MB Engram, 1M ctx via host CPU RAM KV",
         "base_disk_gb": 9.5,
         "single_edition_no_engram": True,
     },
     {
         "id": "qwen4-12gb",
         "repo": DEFAULT_HF_REPO,
-        "label": "Qwen4-35B-A3B 12 GB v1.1.5 (10.76 GiB VRAM, 12.0 GB + optional 10.6 GB Engram)",
+        "label": "Qwen4-35B-A3B Gauss8D 12 GB 1M (10.76 GiB VRAM, 12.0 GB + optional 10.6 GB Engram)",
         "vram_band": "12-80 GB GPUs",
         "min_vram_gb": 11.2,
         "needs_tag": "Needs 12 GB+",
@@ -69,7 +69,7 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
     {
         "id": "qwen4-27b-12gb",
         "repo": QWEN4_27B_12GB_HF_REPO,
-        "label": "Qwen4-27B-Dense 12 GB 1M (11.15 GiB VRAM, 13.9 GB single .g8d)",
+        "label": "Qwen4-27B-Dense Gauss8D 12 GB 1M (11.15 GiB VRAM, 13.9 GB single .g8d)",
         "vram_band": "12-80 GB GPUs",
         "min_vram_gb": 11.2,
         "needs_tag": "Needs 12 GB+",
@@ -80,7 +80,7 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
     {
         "id": "muse-glimmer-12gb",
         "repo": MUSE_GLIMMER_12GB_HF_REPO,
-        "label": "Muse-Glimmer-1.5-30B 12 GB 1M (9.17 GiB weights w/ DFlash-2, optional 0-MiB-idle Vision/Video)",
+        "label": "Muse-Glimmer-1.5-30B Gauss8D 12 GB 1M (9.17 GiB weights w/ DFlash-2, optional Vision/Video)",
         "vram_band": "12-80 GB GPUs",
         "min_vram_gb": 11.2,
         "needs_tag": "Needs 12 GB+",

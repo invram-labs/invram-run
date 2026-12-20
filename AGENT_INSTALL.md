@@ -23,11 +23,11 @@ Requirements:
 - **OS:** Linux x86_64 or Windows WSL2 (`glibc >= 2.28`, Ubuntu 20.04+/Debian 11+)
 - **Python:** `3.10`, `3.11`, `3.12`, or `3.13`
 - **GPU:** NVIDIA CUDA GPU (`sm_61` Pascal through `sm_120` Blackwell):
-  - **`8–12 GB` VRAM:** `InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2` (`7.98 GiB` VRAM, `9.26 GB` disk, `0 MB` RAM overhead)
+  - **`8–12 GB` VRAM:** `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M` (`7.98 GiB` VRAM weights, `9.26 GB` disk, `0 MB` Engram; `1M` context spills cold KV to host CPU RAM)
   - **`12–24 GB` VRAM (e.g. RTX 3060 / 4070 / V100 / Tesla P40):**
     - `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`10.76 GiB` VRAM, `~12 GB` Zero-Engram or `~23 GB` Full-Engram, full `1M` context)
-    - `InVRAM-Labs/Qwen4-27B-Dense-12GB-1M` (`11.15–11.35 GiB` VRAM, `13.91 GiB` single file, `0 MB` RAM overhead, dense `27B` + MTP + `1M` context)
-    - `InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M` (`9.17–11.30 GiB` VRAM, dense `30B` + `DFlash-2` + `1M` context + optional `0 MiB`-idle Image/Video vision sidecar)
+    - `InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M` (`11.15–11.35 GiB` VRAM, `13.91 GiB` single file, `0 MB` RAM overhead, dense `27B` + MTP + `1M` context)
+    - `InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (`9.17–11.30 GiB` VRAM, dense `30B` + `DFlash-2` + `1M` context + optional `0 MiB`-idle Image/Video vision sidecar)
   - **`96 GB` VRAM (e.g. RTX PRO 6000):** `InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` (`91.5–94.0 GiB` VRAM, `~95 GB` disk GPU-only or `~120 GB` w/ `24.3 GiB` RAM Engram, full `1M` context)
 - **Pascal / Tesla P40 (`sm_61`) PyTorch Requirement:** PyTorch `2.7+` dropped `sm_61`. If `nvidia-smi` reports a Pascal GPU (`P40`, `P100`, `GTX 1080 Ti`, `Titan Xp`), install `torch==2.6.0` (`cu124` or `cu121`) before installing `invram-run`.
 
@@ -38,10 +38,10 @@ Requirements:
 Before installing or downloading weights, ask the user to choose (or accept the hardware-matched default):
 
 1. **Model pack:**
-   - `InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2` (`7.98 GiB` VRAM, `108 tok/s` on RTX 3060, `0 MB` RAM overhead)
+   - `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M` (`7.98 GiB` VRAM weights, `108 tok/s` on RTX 3060, `0 MB` Engram, `1M` ctx via host CPU RAM KV)
    - `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`10.76 GiB` VRAM, `50/50` strict AgentSmoke, `1M` ctx — Full-Engram for `32+ GB` RAM or Zero-Engram single file for `16 GB` RAM)
-   - `InVRAM-Labs/Qwen4-27B-Dense-12GB-1M` (`11.15–11.35 GiB` VRAM, `13.91 GiB` single file, `100%` HumanEval-32, `1M` ctx, `0 MB` RAM overhead)
-   - `InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M` (`9.17–11.30 GiB` VRAM, dense `30B` + `DFlash-2` + `1M` ctx + optional Image/Video vision sidecar)
+   - `InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M` (`11.15–11.35 GiB` VRAM, `13.91 GiB` single file, `100%` HumanEval-32, `1M` ctx, `0 MB` RAM overhead)
+   - `InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (`9.17–11.30 GiB` VRAM, dense `30B` + `DFlash-2` + `1M` ctx + optional Image/Video vision sidecar)
    - `InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` (`94.02 GiB` VRAM, `748B` MoE + `3× MTP` + `1M` ctx on `1× 96 GB` GPU — Engram mode: `ram` for `>=48 GB` RAM, `nvme` if `<48 GB` RAM, or `none` for pure GPU-only)
 2. **Model download directory** (default: `./invram-models/<model-slug>`)
 3. **Bind host & port** (default: `127.0.0.1:8088`)
@@ -90,15 +90,15 @@ invram-run setup --repo qwen4-27b-12gb --yes --no-launch --json
 **Option B — Direct `hf download`:**
 ```bash
 # Pick ONE matching Step 2 (huggingface-hub + hf-xet are already installed with invram-run>=0.2.12):
-hf download InVRAM-Labs/Qwen4-27B-Dense-12GB-1M --local-dir ./qwen4-27b-12gb-1m
+hf download InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M --local-dir ./qwen4-27b-12gb-1m
 # or:
-hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M --local-dir ./muse-glimmer-12gb-1m
+hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M --local-dir ./muse-glimmer-12gb-1m
 # or:
 hf download InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB --local-dir ./deepseek-v41-maxcrush-96gb
 # or:
 hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1m
 # or:
-hf download InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2 --local-dir ./qwen4-8gb-v1.2
+hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
 ```
 
 For `.g8d` packs, you can also run `invram-run inspect <pack_dir_or_file.g8d> --json` to verify headers without pickle.

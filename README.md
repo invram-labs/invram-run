@@ -8,11 +8,11 @@ Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal 
 
 | Model Pack | GPU VRAM | Target Hardware | Highlights |
 | :--- | :---: | :--- | :--- |
-| **[`InVRAM-Labs/Qwen4-27B-Dense-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-27B-Dense-12GB-1M)** | **`11.15–11.35 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `27B` + `1M` context + embedded lossless MTP (`13.91 GiB` single file, `0 MB` RAM overhead) · `100%` HumanEval-32 · `45/50` strict (`48/50` recount) AgentSmoke-50 · `16/16` real-world debug |
-| **[`InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M`](https://huggingface.co/InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M)** | **`9.17–11.30 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `30B` + `1M` context (`FP4` KV) + `DFlash-2` + optional `0 MiB`-idle Image & Video vision · `34–49.9 tok/s` on RTX 3060 `12GB` |
+| **[`InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M)** | **`11.15–11.35 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `27B` + `1M` context + embedded lossless MTP (`13.91 GiB` single file, `0 MB` RAM overhead) · `100%` HumanEval-32 · `45/50` strict (`48/50` recount) AgentSmoke-50 · `16/16` real-world debug |
+| **[`InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M)** | **`9.17–11.30 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `30B` + `1M` context (`FP4` KV) + `DFlash-2` + optional `0 MiB`-idle Image & Video vision · `34–49.9 tok/s` on RTX 3060 `12GB` |
 | **[`InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB`](https://huggingface.co/InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB)** | **`91.5–94.0 GiB`** | `1× 96 GB` GPU (`RTX PRO 6000`) | All `552B` MoE experts + `3× MTP` + **FULL `1M` context (`895 MiB` FP4 KV)** · `84–99.3 tok/s` (`96.3 tok/s` live clip) · `85.98%` HumanEval |
 | **[`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M)** (`v1.1.5`) | **`10.76 GiB`** | `12–16 GB` GPUs (`RTX 3060 / 4070 / V100 / P40`) | `50/50` strict `AgentSmoke-50` · `58.1%` GPQA-Diamond · **FULL `1M` context in `12 GB` VRAM** (`41.6–93.3 tok/s` on RTX 3060) |
-| **[`InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2)** | **`7.98 GiB`** | `12 GB` GPUs (`~4 GiB` headroom) / `8 GB` headless | `9.26 GB` single file, `0 MB` CPU RAM overhead · **`108.4 tok/s`** JSON / `96.2 tok/s` Code (`RTX 3060`) |
+| **[`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M)** | **`7.98 GiB`** | `12 GB` GPUs (`~4 GiB` headroom) / `8 GB` headless | `9.26 GB` single file, `0 MB` Engram, `1M` context via tiered host CPU RAM KV · **`108.4 tok/s`** JSON / `96.2 tok/s` Code (`RTX 3060`) |
 
 ## Quickstart (`<60s`)
 
@@ -49,10 +49,10 @@ invram-run serve \
   --port 8088
 ```
 
-**3. `Qwen4-35B-A3B-8GB-v1.2` (`7.98 GiB` · `108.4 tok/s` · `0 MB` RAM overhead):**
+**3. `Qwen4-35B-A3B-Gauss8D-8GB-1M` (`7.98 GiB` weights · `108.4 tok/s` · `1M` ctx via host CPU RAM KV):**
 ```bash
-hf download InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2 --local-dir ./qwen4-8gb-v1.2
-invram-run serve --model ./qwen4-8gb-v1.2/Qwen4-35B-A3B-8GB-v1.2.g8d --port 8088
+hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
+invram-run serve --model ./qwen4-8gb-1m/Qwen4-35B-A3B-8GB-v1.2.g8d --port 8088
 ```
 
 The server listens at `http://127.0.0.1:8088` and speaks both **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`). Any non-empty API key works (e.g. `local-invram`).
