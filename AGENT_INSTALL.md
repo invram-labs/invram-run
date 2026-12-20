@@ -1,9 +1,9 @@
-# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.7+`)
+# `invram-run` — Interactive Agent-Guided Setup Guide (`v0.2.12+`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (**Patent Pending** — see [LICENSE](LICENSE); free for single-GPU local/personal/research/internal use; commercial inquiries: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
 > **For Coding Agents (Claude Code, Cursor, Codex, Hermes, Antigravity, ChatGPT):**
-> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-v1.2` or `12GB-1M`)** and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.7+`), download and verify signed weights, start the local OpenAI + Anthropic inference server, and verify `/health` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
+> Follow the steps below to inspect this machine, let the user choose between **Qwen4-35B-A3B (`8GB-v1.2` or `12GB-1M`)**, **Qwen4-27B-Dense (`12GB-1M`)**, **Muse-Glimmer-1.5-30B (`12GB-1M` + optional Image/Video vision)**, and **DeepSeek-V4.1-Flash-1214 (`96GB` Max Crush)**, install `invram-run` (`v0.2.12+`), download and verify signed weights, start the local OpenAI + Anthropic inference server, and verify `/health` end-to-end. **Always ask the user their preferred model and options in Step 2 before downloading weights or starting the server.**
 
 ---
 
@@ -24,7 +24,10 @@ Requirements:
 - **Python:** `3.10`, `3.11`, `3.12`, or `3.13`
 - **GPU:** NVIDIA CUDA GPU (`sm_61` Pascal through `sm_120` Blackwell):
   - **`8–12 GB` VRAM:** `InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2` (`7.98 GiB` VRAM, `9.26 GB` disk, `0 MB` RAM overhead)
-  - **`12–24 GB` VRAM (e.g. RTX 3060 / 4070 / V100 / Tesla P40):** `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`10.76 GiB` VRAM, `~12 GB` Zero-Engram or `~23 GB` Full-Engram, full `1M` context)
+  - **`12–24 GB` VRAM (e.g. RTX 3060 / 4070 / V100 / Tesla P40):**
+    - `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`10.76 GiB` VRAM, `~12 GB` Zero-Engram or `~23 GB` Full-Engram, full `1M` context)
+    - `InVRAM-Labs/Qwen4-27B-Dense-12GB-1M` (`11.15–11.35 GiB` VRAM, `13.91 GiB` single file, `0 MB` RAM overhead, dense `27B` + MTP + `1M` context)
+    - `InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M` (`9.17–11.30 GiB` VRAM, dense `30B` + `DFlash-2` + `1M` context + optional `0 MiB`-idle Image/Video vision sidecar)
   - **`96 GB` VRAM (e.g. RTX PRO 6000):** `InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` (`91.5–94.0 GiB` VRAM, `~95 GB` disk GPU-only or `~120 GB` w/ `24.3 GiB` RAM Engram, full `1M` context)
 - **Pascal / Tesla P40 (`sm_61`) PyTorch Requirement:** PyTorch `2.7+` dropped `sm_61`. If `nvidia-smi` reports a Pascal GPU (`P40`, `P100`, `GTX 1080 Ti`, `Titan Xp`), install `torch==2.6.0` (`cu124` or `cu121`) before installing `invram-run`.
 
@@ -37,6 +40,8 @@ Before installing or downloading weights, ask the user to choose (or accept the 
 1. **Model pack:**
    - `InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2` (`7.98 GiB` VRAM, `108 tok/s` on RTX 3060, `0 MB` RAM overhead)
    - `InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M` (`10.76 GiB` VRAM, `50/50` strict AgentSmoke, `1M` ctx — Full-Engram for `32+ GB` RAM or Zero-Engram single file for `16 GB` RAM)
+   - `InVRAM-Labs/Qwen4-27B-Dense-12GB-1M` (`11.15–11.35 GiB` VRAM, `13.91 GiB` single file, `100%` HumanEval-32, `1M` ctx, `0 MB` RAM overhead)
+   - `InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M` (`9.17–11.30 GiB` VRAM, dense `30B` + `DFlash-2` + `1M` ctx + optional Image/Video vision sidecar)
    - `InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` (`94.02 GiB` VRAM, `748B` MoE + `3× MTP` + `1M` ctx on `1× 96 GB` GPU — Engram mode: `ram` for `>=48 GB` RAM, `nvme` if `<48 GB` RAM, or `none` for pure GPU-only)
 2. **Model download directory** (default: `./invram-models/<model-slug>`)
 3. **Bind host & port** (default: `127.0.0.1:8088`)
@@ -51,39 +56,44 @@ Before installing or downloading weights, ask the user to choose (or accept the 
 
 ---
 
-## Step 3 — Install `invram-run` (`v0.2.7+`) & Run `doctor`
+## Step 3 — Install `invram-run` (`v0.2.12+`) & Run `doctor`
 
-Install inside a clean virtual environment (Python `3.10`–`3.13`):
+Install inside a clean virtual environment (Python `3.10`–`3.13`). `invram-run>=0.2.12` bundles `hf-xet`, `huggingface-hub`, `rich`, and `questionary` automatically for fast multi-stream Hugging Face downloads:
 
 ```bash
 pip install --upgrade pip
 # Only for Pascal / Tesla P40 (sm_61):
 # pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
 pip install -U invram-run
-invram-run doctor
+# Add `pillow` if serving Muse-Glimmer-1.5-30B with Image/Video vision:
+# pip install pillow
+invram-run doctor --json
 ```
 
 > Prebuilt `cp310`–`cp313` `manylinux_2_28_x86_64` wheels are published on PyPI and [GitHub Releases](https://github.com/invram-labs/invram-run/releases).
 
-Verify `invram-run doctor` reports `cuda_available: true` and `Compiled Engine : present=True`.
+Verify `invram-run doctor --json` reports `"cuda_available": true` and `"compiled_engine_present": true`.
 
 ---
 
 ## Step 4 — Download & Verify Signed Weights
 
-**Option A — Interactive Setup Wizard (Recommended):**
+**Option A — Setup Wizard (Interactive TUI or Non-Interactive `--yes --json`):**
 ```bash
-# Auto-recommends based on GPU VRAM, or pass --model explicitly:
+# Interactive arrow-key wizard:
 invram-run setup
-# Or target DeepSeek-V4.1-Flash-1214 directly:
-invram-run setup --model InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB
+# Or non-interactive agent mode (aliases: qwen4-8gb, qwen4-12gb, qwen4-27b-12gb, muse-glimmer-12gb, deepseek-v4.1):
+invram-run setup --repo qwen4-27b-12gb --yes --no-launch --json
 ```
-`invram-run setup` verifies `SHA256SUMS` + `SHA256SUMS.sig` (`Ed25519`) automatically.
+`invram-run setup` uses bundled `hf-xet` for fast downloads and verifies `SHA256SUMS` (+ `Ed25519` signatures where provided) automatically.
 
 **Option B — Direct `hf download`:**
 ```bash
-pip install -U huggingface_hub
-# Pick ONE matching Step 2:
+# Pick ONE matching Step 2 (huggingface-hub + hf-xet are already installed with invram-run>=0.2.12):
+hf download InVRAM-Labs/Qwen4-27B-Dense-12GB-1M --local-dir ./qwen4-27b-12gb-1m
+# or:
+hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M --local-dir ./muse-glimmer-12gb-1m
+# or:
 hf download InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB --local-dir ./deepseek-v41-maxcrush-96gb
 # or:
 hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1m
@@ -91,7 +101,7 @@ hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1
 hf download InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2 --local-dir ./qwen4-8gb-v1.2
 ```
 
-For `.g8d` packs (`Qwen4`), you can also run `invram-run inspect <pack_dir_or_file.g8d>` to verify headers & `codebook_sha256`.
+For `.g8d` packs, you can also run `invram-run inspect <pack_dir_or_file.g8d> --json` to verify headers without pickle.
 
 ---
 
@@ -127,11 +137,11 @@ invram-run serve \
   --port 8088
 ```
 
-Verified CLI flags (`v0.2.7`):
+Verified CLI flags (`v0.2.12`):
 ```text
 invram-run doctor [--json]
-invram-run inspect <pack_dir_or_model_g8d>
-invram-run setup [--model <hf_repo>] [--yes] [--engram auto|ram|nvme|none]
+invram-run inspect <pack_dir_or_model_g8d> [--json]
+invram-run setup [--repo <hf_repo_or_alias>] [--yes | --non-interactive] [--engram auto|ram|nvme|none] [--json]
 invram-run serve \
   --model <pack_dir_or_model_g8d> \
   [--model-name <served-id>] \

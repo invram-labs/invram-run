@@ -2,13 +2,14 @@
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
-Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Muse-Glimmer-1.5-30B` (Dense 30B + 1M context + on-demand Image & Video vision) and `Qwen4-35B-A3B` in `8–12 GB` VRAM up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
+Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Qwen4-27B-Dense` (Dense 27B + 1M context + MTP), `Muse-Glimmer-1.5-30B` (Dense 30B + 1M context + on-demand Image & Video vision), and `Qwen4-35B-A3B` in `8–12 GB` VRAM up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
 
 ## Supported Single-GPU Releases
 
 | Model Pack | GPU VRAM | Target Hardware | Highlights |
 | :--- | :---: | :--- | :--- |
-| **[`InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M`](https://huggingface.co/InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M)** | **`9.17–11.30 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `30B` + `1M` context (`FP4` KV) + `DFlash-2` + optional `0 MiB`-idle Image & Video vision · `33–46 tok/s` on RTX 3060 `12GB` |
+| **[`InVRAM-Labs/Qwen4-27B-Dense-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-27B-Dense-12GB-1M)** | **`11.15–11.35 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `27B` + `1M` context + embedded lossless MTP (`13.91 GiB` single file, `0 MB` RAM overhead) · `100%` HumanEval-32 · `45/50` strict (`48/50` recount) AgentSmoke-50 · `16/16` real-world debug |
+| **[`InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M`](https://huggingface.co/InVRAM-Labs/Muse-Glimmer-1.5-30B-12GB-1M)** | **`9.17–11.30 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `30B` + `1M` context (`FP4` KV) + `DFlash-2` + optional `0 MiB`-idle Image & Video vision · `34–49.9 tok/s` on RTX 3060 `12GB` |
 | **[`InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB`](https://huggingface.co/InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB)** | **`91.5–94.0 GiB`** | `1× 96 GB` GPU (`RTX PRO 6000`) | All `552B` MoE experts + `3× MTP` + **FULL `1M` context (`895 MiB` FP4 KV)** · `84–99.3 tok/s` (`96.3 tok/s` live clip) · `85.98%` HumanEval |
 | **[`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M)** (`v1.1.5`) | **`10.76 GiB`** | `12–16 GB` GPUs (`RTX 3060 / 4070 / V100 / P40`) | `50/50` strict `AgentSmoke-50` · `58.1%` GPQA-Diamond · **FULL `1M` context in `12 GB` VRAM** (`41.6–93.3 tok/s` on RTX 3060) |
 | **[`InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-8GB-v1.2)** | **`7.98 GiB`** | `12 GB` GPUs (`~4 GiB` headroom) / `8 GB` headless | `9.26 GB` single file, `0 MB` CPU RAM overhead · **`108.4 tok/s`** JSON / `96.2 tok/s` Code (`RTX 3060`) |
@@ -19,7 +20,7 @@ Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal 
 pip install -U invram-run && invram-run setup
 ```
 
-`invram-run setup` detects your GPU/RAM/disk, recommends the matching model pack (or pass `--model <hf-repo>`), downloads and verifies `SHA256SUMS` + `Ed25519` signatures, and prints ready-to-paste client configs.
+`invram-run` bundles `hf-xet` and `huggingface-hub` automatically for fast multi-stream Hugging Face downloads (no extra `pip install` required). `invram-run setup` opens the arrow-key TUI wizard, detects your GPU/RAM/disk, highlights the recommended model for your card, downloads with live MB/s + ETA and SHA-256 verification progress bars, and prints ready-to-paste client configs.
 
 > **Pascal / Tesla P40 (`sm_61`) Note:** PyTorch `2.7+` dropped `sm_61`, so install PyTorch `2.6.0` (`cu124` or `cu121`) first:
 > `pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124 && pip install -U invram-run`
@@ -140,19 +141,26 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 - **`8K` Context + `3× MTP`:** `93.15 GiB` VRAM · **`81.6–99.3 tok/s`**
 - **0-shot Evals:** `85.98%` HumanEval · `81.67%` MBPP · `73.0%` MMLU-Pro · `87.0%` GSM8K · `59.0%` MATH-500 · `92.0%` AgentSmoke-50 recount (`50/50` loop-free) · `100%` 32K needle recall.
 
+### `Qwen4-27B-Dense-12GB-1M` (`1× 12 GB` VRAM Budget · Single File `.g8d`, `0 MB` RAM Overhead)
+- **Quality:** `100.0%` (`32/32`) HumanEval-32 · `45/50` (`90.0%`) strict / `48/50` (`96.0%`) recount AgentSmoke-50 (`10/10` JSON tool-call, `10/10` stop hygiene, `10/10` multi-turn) · `32/40` (`80.0%`) GSM8K-40 · `12/12` (`100%`) NIAH (`8K/16K/32K`) · `16/16` real-world debug checks (`0` loops) · `6.239` WT2-8K PPL.
+- **Footprint & Throughput:** `11.28 GiB` alloc / `11.31 GiB` peak at full **`1M` (`1,048,576`) context** · `105.70 tok/s` Code / `87.24 tok/s` JSON / `76.13 tok/s` Prose (lossless MTP on RTX PRO 6000 inside `11.35 GiB` VRAM; consumer 12 GB cards scale with memory bandwidth).
+
+### `Muse-Glimmer-1.5-30B-12GB-1M` (`1× 12 GB` Physical RTX 3060, `115W` P2)
+- **Multimodal + Text:** `44.37–49.88 tok/s` Image Q&A (`0.69–0.75s` encode, `9.95 GiB` peak) · `23.11 tok/s` 10-frame Video Q&A (`0.0 MiB` idle vision VRAM) · `45.63 tok/s` Math / `33.97–39.04 tok/s` Code · `98.0%` GSM8K-50 · `90.0%` HumanEval-40 · `20/20` ToolCall-20 · `11.30 GiB` alloc at full `1M` context.
+
 ### `Qwen4-35B-A3B` (`1× 12 GB` Physical RTX 3060)
 - **`8GB-v1.2` (`7.98 GiB` VRAM, `9.26 GB` single file, `0 MB` RAM overhead):** **`108.4 tok/s`** JSON · **`96.2 tok/s`** Code · `1,298.6 tok/s` prefill · `50/50` loop-free (`38/40` non-diff AgentSmoke).
 - **`12GB-1M` (`v1.1.5`, `10.76 GiB` boot):** **`50/50` strict `AgentSmoke-50`** · **`58.1%` GPQA-Diamond** · `9.52` WT2-8K PPL · sustained `512`-tok decode from `93.34 tok/s @ 8K` to **`41.61 tok/s @ ~1M (986K)`** (`11.51 GiB` VRAM, `4.03 GiB` steady RAM).
 
 ## Package Layout (`Non-Converting Free Local / Commercial Binary`)
 
-- **Readable Python files:** `invram_run/cli.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI, HTTP/SSE server, and confirm zero telemetry yourself.
+- **Readable Python files:** `invram_run/cli.py`, `invram_run/tui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, HTTP/SSE server, and confirm zero telemetry yourself.
 - **Compiled GPU engine:** `invram_run/_engine/` bundles precompiled native `.so` extensions (`manylinux_2_28_x86_64`, Python `3.10–3.13`) for NVIDIA `sm_61`–`sm_120`.
 
 ## Agent-Guided Setup
 
 Paste into **Hermes, Claude Code, Cursor, Codex, or ChatGPT**:
 
-> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.7+`) and set up Qwen4-35B (8GB or 12GB-1M) or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
+> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.12+`) and set up Qwen4-35B (8GB or 12GB-1M), Qwen4-27B-Dense (12GB-1M), Muse-Glimmer-1.5-30B (12GB-1M + Vision/Video), or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
 
 More detail: [AGENT_INSTALL.md](AGENT_INSTALL.md) · [GUIDE.md](GUIDE.md) · [SKILL.md](SKILL.md).
