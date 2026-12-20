@@ -1,6 +1,6 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
 # Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
-"""`invram-run` CLI entrypoint (`setup`, `doctor`, `serve`, `inspect`)."""
+"""`invram-run` CLI entrypoint (`setup`, `doctor`, `serve`, `inspect`, `update`)."""
 from __future__ import annotations
 
 import os
@@ -12,10 +12,14 @@ import argparse
 import hashlib
 import json
 import pathlib
+import re
 import shlex
 import shutil
+import subprocess
 import sys
+import threading
 import urllib.request
+import webbrowser
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from invram_run import __version__ as INVRAM_RUN_VERSION
@@ -28,11 +32,15 @@ from invram_run.tui import (
     render_inspect_panel,
     render_ready_card,
     render_serve_panel,
+    render_update_card,
+    render_update_notice_line,
     sha256_file_with_progress,
     tui_confirm,
     tui_select,
     tui_text,
 )
+
+PYPI_PACKAGE_JSON_URL = "https://pypi.org/pypi/invram-run/json"
 
 DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
 QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M"
@@ -681,6 +689,101 @@ def build_serve_command(
     return cmd
 
 
+def _parse_version_tuple(version_str: str) -> Tuple[int, ...]:
+    """Parse a PEP-440-like dotted numeric version string into a comparable int tuple."""
+    nums = [int(x) for x in re.findall(r"\d+", str(version_str or ""))]
+    return tuple(nums) if nums else (0,)
+
+
+def _is_newer_version(latest: str, installed: str) -> bool:
+    """Return True if `latest` is strictly newer than `installed`."""
+    l_tup = _parse_version_tuple(latest)
+    i_tup = _parse_version_tuple(installed)
+    n = max(len(l_tup), len(i_tup))
+    l_pad = l_tup + (0,) * (n - len(l_tup))
+    i_pad = i_tup + (0,) * (n - len(i_tup))
+    return l_pad > i_pad
+
+
+def check_pypi_update(
+    *,
+    timeout: float = 3.0,
+    installed_version: str = INVRAM_RUN_VERSION,
+) -> Dict[str, Any]:
+    """Query PyPI JSON metadata with zero telemetry headers and compare versions."""
+    upgrade_cmd = "pip install -U invram-run"
+    pypi_url = "https://pypi.org/project/invram-run/"
+    try:
+        req = urllib.request.Request(
+            PYPI_PACKAGE_JSON_URL,
+            headers={"Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        info = payload.get("info") if isinstance(payload, dict) else {}
+        latest = str((info or {}).get("version") or "").strip()
+        if not latest:
+            raise ValueError("Empty version field from PyPI")
+        return {
+            "ok": True,
+            "installed_version": str(installed_version),
+            "latest_version": latest,
+            "update_available": _is_newer_version(latest, installed_version),
+            "upgrade_command": upgrade_cmd,
+            "pypi_url": pypi_url,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "installed_version": str(installed_version),
+            "latest_version": None,
+            "update_available": False,
+            "upgrade_command": upgrade_cmd,
+            "pypi_url": pypi_url,
+            "error": str(exc),
+        }
+
+
+def run_update_command(
+    args: argparse.Namespace,
+    *,
+    check_fn: Callable[..., Dict[str, Any]] = check_pypi_update,
+    input_fn: Callable[[str], str] = input,
+) -> int:
+    """User-triggered `invram-run update [--check] [--json]` command."""
+    as_json = bool(getattr(args, "json", False))
+    check_only = bool(getattr(args, "check", False))
+    auto_yes = bool(getattr(args, "yes", False))
+
+    info = check_fn(timeout=3.0, installed_version=INVRAM_RUN_VERSION)
+    if as_json:
+        print(json.dumps(info, indent=2), flush=True)
+        return 0
+
+    render_update_card(info, as_json=False)
+    if not info.get("ok") or not info.get("update_available") or check_only:
+        return 0
+
+    non_interactive = auto_yes or (not sys.stdin.isatty() and input_fn is input)
+    should_upgrade = auto_yes or (
+        not non_interactive
+        and tui_confirm(
+            "Install update now (`pip install -U invram-run`)?",
+            default=True,
+            input_fn=input_fn,
+            non_interactive=False,
+            as_json=False,
+        )
+    )
+    if not should_upgrade:
+        return 0
+
+    cmd = [sys.executable, "-m", "pip", "install", "-U", "invram-run"]
+    proc = subprocess.run(cmd)
+    return int(proc.returncode)
+
+
 def run_setup_wizard(
     args: argparse.Namespace,
     *,
@@ -697,6 +800,23 @@ def run_setup_wizard(
     )
     explicit_repo = resolve_model_repo_alias(getattr(args, "repo", None))
     raw_model_dir = getattr(args, "model_dir", None)
+
+    # Silent, non-blocking 1.5s PyPI update check (interactive `setup` ONLY; skipped offline/--json/--yes/env opt-out)
+    update_box: Dict[str, Any] = {}
+    update_thread: Optional[threading.Thread] = None
+    if (
+        not args.json
+        and not non_interactive
+        and os.environ.get("INVRAM_NO_UPDATE_CHECK") != "1"
+    ):
+        def _bg_update_probe() -> None:
+            try:
+                update_box.update(check_pypi_update(timeout=1.5, installed_version=INVRAM_RUN_VERSION))
+            except Exception:
+                pass
+
+        update_thread = threading.Thread(target=_bg_update_probe, name="invram-update-probe", daemon=True)
+        update_thread.start()
 
     try:
         doc = doctor_fn()
@@ -732,6 +852,14 @@ def run_setup_wizard(
         cuda_ok=bool(doc.get("cuda_available", bool(gpus))),
         as_json=bool(args.json),
     )
+    if update_thread is not None:
+        update_thread.join(timeout=1.5)
+        if update_box.get("ok") and update_box.get("update_available") and update_box.get("latest_version"):
+            render_update_notice_line(
+                INVRAM_RUN_VERSION,
+                str(update_box["latest_version"]),
+                as_json=bool(args.json),
+            )
     if doc.get("engine", {}).get("errors"):
         for err in doc["engine"]["errors"]:
             _p(f"  [!] {err}")
@@ -1314,12 +1442,25 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     )
     p_srv.add_argument("--host", type=str, default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8088)
+    p_srv.add_argument(
+        "--open",
+        action="store_true",
+        default=False,
+        help="Open the local Web Dashboard in your default browser after startup",
+    )
+
+    p_upd = sub.add_parser("update", help="Check PyPI for a newer invram-run release and optionally upgrade")
+    p_upd.add_argument("--check", action="store_true", default=False, help="Check for updates only without prompting to install")
+    p_upd.add_argument("-y", "--yes", action="store_true", default=False, help="Install available update without interactive confirmation")
+    p_upd.add_argument("--json", action="store_true", default=False, help="Emit JSON output")
 
     args = parser.parse_args(argv)
     if args.cmd == "doctor":
         return doctor_main(as_json=bool(args.json))
     if args.cmd == "inspect":
         return _inspect_g8d(args.path, as_json=bool(args.json))
+    if args.cmd == "update":
+        return run_update_command(args)
     if args.cmd == "setup":
         if args.max_seq_len is not None and int(args.max_seq_len) < 256:
             parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")
@@ -1394,6 +1535,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             vram_alloc_gib = None
         has_vis = bool(
             getattr(state, "has_vision", False)
+            or (isinstance(getattr(state, "pack_info", None), dict) and state.pack_info.get("has_vision"))
             or (isinstance(getattr(state, "g8d_meta", None), dict) and state.g8d_meta.get("has_vision"))
         )
         if not render_serve_panel(
@@ -1416,6 +1558,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             print(
                 f"=== InVRAM Labs | invram-run v{INVRAM_RUN_VERSION} (Free Local Binary, Patent Pending — https://invram.ai) ===\n"
                 f"[invram-run] Serving {state.model_name} (format={state.pack_format}, publisher={pub}) on http://{args.host}:{args.port}\n"
+                f"[invram-run] Dashboard: http://{args.host}:{args.port}/\n"
                 f"[invram-run] gear={state.gear} ram_budget={state.ram_budget} max_seq_len={state.max_seq_len} kv_cache={state.kv_cache_dtype} "
                 f"prefill_keep={state.prefill_keep_ratio:.2f} "
                 f"thinking={'on' if state.enable_thinking else 'off'} loop_escape={state.loop_escape_mode}(cliff={state.loop_cliff_tokens}) "
@@ -1424,6 +1567,12 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
                 f"OpenAI /v1/chat/completions + Anthropic /v1/messages SSE + PrefixHashRing",
                 flush=True,
             )
+        if bool(getattr(args, "open", False)):
+            browser_host = "127.0.0.1" if str(args.host) in ("0.0.0.0", "::", "") else str(args.host)
+            dash_url = f"http://{browser_host}:{int(args.port)}/"
+            t_open = threading.Timer(0.35, lambda: webbrowser.open(dash_url))
+            t_open.daemon = True
+            t_open.start()
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

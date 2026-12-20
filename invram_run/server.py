@@ -45,12 +45,14 @@ from invram_run._engine.serving.qwen4_loader import (  # type: ignore
     NativeQwen4Drop1Runtime,
     resolve_model_pack_paths,
 )
+from invram_run import __version__ as INVRAM_RUN_VERSION
 from invram_run.tool_parser import (
     flatten_message_content,
     parse_assistant_output,
     stream_anthropic_sse,
     stream_openai_sse,
 )
+from invram_run.webui import render_dashboard_html
 
 
 def _load_anthropic_shim():
@@ -219,6 +221,16 @@ class LocalInferenceState:
         self._g8d_reader = None
         self._native_runtime: Any = None
         self._generate_fn = generate_fn
+        self._started_at: float = time.time()
+        self._stats_lock = threading.Lock()
+        self._last_tok_s: float = 0.0
+        self._live_tok_s: float = 0.0
+        self._last_ttft_ms: Optional[float] = None
+        self._last_prompt_tokens: int = 0
+        self._last_completion_tokens: int = 0
+        self._total_requests: int = 0
+        self._total_tokens_generated: int = 0
+        self._generating: bool = False
 
         if self.model_path is not None:
             if is_cpro_pack_path(self.model_path):
@@ -444,6 +456,126 @@ class LocalInferenceState:
         self.prefix_ring.register(new_sid, toks_norm, meta={"ts": time.time()})
         return sid, matched
 
+    def _wrap_telemetry_stream(self, chunks: Iterable[str], prompt_tokens: int) -> Iterable[str]:
+        t0 = time.perf_counter()
+        with self._stats_lock:
+            self._generating = True
+            self._total_requests += 1
+            self._last_prompt_tokens = int(prompt_tokens)
+            self._last_completion_tokens = 0
+            self._live_tok_s = 0.0
+
+        def _gen() -> Iterable[str]:
+            t_first: Optional[float] = None
+            n_toks = 0
+            try:
+                for piece in chunks:
+                    if piece:
+                        now = time.perf_counter()
+                        if t_first is None:
+                            t_first = now
+                            ttft_ms = round((t_first - t0) * 1000.0, 1)
+                            with self._stats_lock:
+                                self._last_ttft_ms = ttft_ms
+                        n_toks += 1
+                        dt = max(1e-6, (now - t_first) if n_toks > 1 else (now - t0))
+                        with self._stats_lock:
+                            self._last_completion_tokens = n_toks
+                            self._live_tok_s = round(n_toks / dt, 1)
+                    yield piece
+            finally:
+                if hasattr(chunks, "close"):
+                    try:
+                        chunks.close()  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+                t_end = time.perf_counter()
+                with self._stats_lock:
+                    self._generating = False
+                    self._live_tok_s = 0.0
+                    self._total_tokens_generated += n_toks
+                    if n_toks > 0:
+                        dt_final = max(
+                            1e-6,
+                            (t_end - t_first) if (t_first is not None and n_toks > 1) else (t_end - t0),
+                        )
+                        self._last_tok_s = round(n_toks / dt_final, 1)
+
+        return _gen()
+
+    def get_live_stats(self) -> Dict[str, Any]:
+        """Return lightweight local runtime telemetry for `GET /v1/invram/stats`."""
+        rt = self._native_runtime
+        gpu_name = "CPU / No CUDA GPU"
+        vram_alloc_gib = 0.0
+        vram_reserved_gib = 0.0
+        vram_total_gib = 0.0
+        try:
+            import torch  # type: ignore
+
+            if torch.cuda.is_available():
+                gpu_name = str(torch.cuda.get_device_name(0))
+                vram_alloc_gib = round(float(torch.cuda.memory_allocated(0)) / float(1024**3), 2)
+                vram_reserved_gib = round(float(torch.cuda.memory_reserved(0)) / float(1024**3), 2)
+                props = torch.cuda.get_device_properties(0)
+                vram_total_gib = round(float(props.total_memory) / float(1024**3), 2)
+        except Exception:
+            pass
+
+        vis_st = (
+            rt.vision.status()
+            if (rt is not None and hasattr(rt, "vision"))
+            else {
+                "available": bool(self.pack_info.get("has_vision") or self.g8d_meta.get("has_vision")),
+                "loaded": False,
+                "vision_vram_mb": 0.0,
+            }
+        )
+        with self._stats_lock:
+            generating = self._generating
+            live_tok_s = self._live_tok_s
+            last_tok_s = self._last_tok_s
+            last_ttft_ms = self._last_ttft_ms
+            last_prompt = self._last_prompt_tokens
+            last_comp = self._last_completion_tokens
+            total_reqs = self._total_requests
+            total_toks = self._total_tokens_generated
+
+        return {
+            "status": "ok",
+            "version": INVRAM_RUN_VERSION,
+            "model": self.model_name,
+            "pack_format": self.pack_format,
+            "publisher": self.g8d_meta.get("publisher") or "InVRAM Labs",
+            "gpu_name": gpu_name,
+            "vram_allocated_gib": vram_alloc_gib,
+            "vram_reserved_gib": vram_reserved_gib,
+            "vram_total_gib": vram_total_gib,
+            "tok_s": live_tok_s if generating else last_tok_s,
+            "live_tok_s": live_tok_s,
+            "last_tok_s": last_tok_s,
+            "last_ttft_ms": last_ttft_ms,
+            "generating": generating,
+            "context_tokens": last_prompt + last_comp,
+            "last_prompt_tokens": last_prompt,
+            "last_completion_tokens": last_comp,
+            "max_seq_len": self.max_seq_len,
+            "kv_cache_dtype": self.kv_cache_dtype,
+            "has_vision": bool(vis_st.get("available")),
+            "vision_vram_mb": float(vis_st.get("vision_vram_mb", 0.0)),
+            "park_mode": self.park_mode,
+            "parked": bool(rt.is_parked) if rt is not None else False,
+            "enable_thinking": self.enable_thinking,
+            "loop_escape_mode": self.loop_escape_mode,
+            "engram_tier": self.engram_tier,
+            "engram_device": self.engram_device,
+            "native_runtime_loaded": rt is not None,
+            "prefix_ring_sessions": len(self.prefix_ring),
+            "total_requests": total_reqs,
+            "total_tokens_generated": total_toks,
+            "uptime_seconds": round(max(0.0, time.time() - self._started_at), 1),
+        }
+
     def generate_stream(self, oai_req: Dict[str, Any]) -> Tuple[Iterable[str], int, int]:
         if self._native_runtime is not None:
             if hasattr(self._native_runtime, "generate_stream_request"):
@@ -460,12 +592,12 @@ class LocalInferenceState:
                     if self._native_runtime is not None:
                         self.last_loop_escape_stats = dict(self._native_runtime.last_loop_escape_stats)
 
-            return _sync_stats_iter(), p_toks, max_new
+            return self._wrap_telemetry_stream(_sync_stats_iter(), p_toks), p_toks, max_new
         if self._generate_fn is not None:
             def _sink(st: Dict[str, Any]) -> None:
                 self.last_loop_escape_stats = dict(st)
 
-            return wrap_generate_stream_with_loop_escape(
+            stream_it, p_toks, max_new = wrap_generate_stream_with_loop_escape(
                 self._generate_fn,
                 oai_req,
                 default_mode=self.loop_escape_mode,
@@ -473,6 +605,7 @@ class LocalInferenceState:
                 default_enable_thinking=self.enable_thinking,
                 stats_sink=_sink,
             )
+            return self._wrap_telemetry_stream(stream_it, p_toks), p_toks, max_new
         msgs = oai_req.get("messages") or []
         prompt_toks = max(1, sum(len(flatten_message_content(m.get("content")).split()) for m in msgs if isinstance(m, dict)))
         last_user = ""
@@ -482,7 +615,7 @@ class LocalInferenceState:
                 break
         reply = f"[invram-run:{self.model_name}] Ready (g8d_verified={bool(self.g8d_meta)}). Prompt received: {last_user[:120]}"
         chunks = [w + " " for w in reply.split()]
-        return chunks, prompt_toks, len(chunks)
+        return self._wrap_telemetry_stream(chunks, prompt_toks), prompt_toks, len(chunks)
 
 
 def make_invram_run_server(
@@ -512,13 +645,40 @@ def make_invram_run_server(
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_html(self, code: int, body: str) -> None:
+            raw = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; "
+                "font-src 'self'; object-src 'none'; frame-ancestors 'none'",
+            )
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
         def _read_json(self) -> Dict[str, Any]:
             n = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(n) if n > 0 else b"{}"
             return json.loads(body.decode("utf-8"))
 
         def do_GET(self) -> None:
-            if self.path in ("/health", "/healthz"):
+            req_path = self.path.split("?", 1)[0]
+            if req_path in ("/", "/index.html"):
+                self._send_html(
+                    200,
+                    render_dashboard_html(
+                        model_name=state.model_name,
+                        version=INVRAM_RUN_VERSION,
+                    ),
+                )
+            elif req_path == "/v1/invram/stats":
+                self._send_json(200, state.get_live_stats())
+            elif req_path in ("/health", "/healthz"):
                 rt = state._native_runtime
                 vis_st = rt.vision.status() if (rt is not None and hasattr(rt, "vision")) else {
                     "available": bool(state.pack_info.get("has_vision")),
@@ -570,7 +730,7 @@ def make_invram_run_server(
                         "prefix_ring_sessions": len(state.prefix_ring),
                     },
                 )
-            elif self.path == "/v1/models":
+            elif req_path == "/v1/models":
                 self._send_json(
                     200,
                     {
@@ -579,7 +739,7 @@ def make_invram_run_server(
                     },
                 )
             else:
-                self._send_json(404, {"error": f"Not found: {self.path}"})
+                self._send_json(404, {"error": f"Not found: {req_path}"})
 
         def do_POST(self) -> None:
             try:

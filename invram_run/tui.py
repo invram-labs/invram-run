@@ -377,6 +377,7 @@ def render_ready_card(
     tbl.add_row("Model", f"[bold]{repo_id}[/bold]  ([dim]{model_name}[/dim])")
     tbl.add_row("Local Path", model_dir)
     tbl.add_row("Context / Engram", f"[green]{max_seq_len:,} tokens[/green]  ·  engram=[yellow]{engram_tier}[/yellow]")
+    tbl.add_row("Dashboard", f"[bold green]http://{host}:{port}/[/bold green]  [dim](Local Web UI · Zero Telemetry)[/dim]")
     tbl.add_row("OpenAI API", f"[bright_cyan]http://{host}:{port}/v1/chat/completions[/bright_cyan]")
     tbl.add_row("Anthropic API", f"[bright_cyan]http://{host}:{port}/v1/messages[/bright_cyan]")
     tbl.add_row("Health", f"[dim]http://{host}:{port}/health[/dim]")
@@ -530,6 +531,7 @@ def render_serve_panel(
         f"engram=[cyan]{engram_tier}({engram_device})[/cyan]  ·  park=[cyan]{park_mode}[/cyan]  ·  "
         f"thinking=[cyan]{'on' if enable_thinking else 'off'}[/cyan]  ·  loop_escape=[cyan]{loop_escape_mode}[/cyan]",
     )
+    tbl.add_row("Dashboard", f"[bold green]http://{host}:{port}/[/bold green]  [dim](Interactive Web UI · Zero Telemetry)[/dim]")
     tbl.add_row("OpenAI API", f"[bold bright_cyan]http://{host}:{port}/v1/chat/completions[/bold bright_cyan]")
     tbl.add_row("Anthropic API", f"[bold bright_cyan]http://{host}:{port}/v1/messages[/bold bright_cyan]")
     tbl.add_row("Health Check", f"[dim]http://{host}:{port}/health[/dim]")
@@ -546,3 +548,79 @@ def render_serve_panel(
         )
     )
     return True
+
+
+def render_update_card(info: Dict[str, Any], *, as_json: bool = False) -> None:
+    """Render `invram-run update` version comparison card with automatic plain-text fallback."""
+    if as_json:
+        return
+    installed = str(info.get("installed_version") or "")
+    latest = info.get("latest_version")
+    ok = bool(info.get("ok"))
+    avail = bool(info.get("update_available"))
+    cmd = str(info.get("upgrade_command") or "pip install -U invram-run")
+    err = info.get("error")
+
+    if not _use_rich(as_json):
+        print(f"=== InVRAM Labs | invram-run Update Check ===", flush=True)
+        print(f"  Installed : v{installed}", flush=True)
+        if ok and latest:
+            print(f"  Latest    : v{latest}", flush=True)
+            if avail:
+                print(f"  Status    : Update available ({cmd})", flush=True)
+            else:
+                print("  Status    : Up to date", flush=True)
+        else:
+            print(f"  Status    : Unable to reach PyPI ({err or 'offline'})", flush=True)
+        return
+
+    console = get_console()
+    tbl = Table(box=None, show_header=False, pad_edge=False, padding=(0, 1))
+    tbl.add_column("Key", style="bold cyan", no_wrap=True)
+    tbl.add_column("Val", style="white")
+    tbl.add_row("Installed", f"[bold white]v{rich_escape(installed)}[/bold white]")
+    if ok and latest:
+        tbl.add_row("Latest PyPI", f"[bold bright_cyan]v{rich_escape(str(latest))}[/bold bright_cyan]")
+        if avail:
+            tbl.add_row("Status", "[bold yellow]↑ Update available[/bold yellow]")
+            tbl.add_row("Upgrade", f"[bold green]{rich_escape(cmd)}[/bold green]")
+            border = "yellow"
+            title = "[bold yellow]↑ invram-run Update Available[/bold yellow]"
+        else:
+            tbl.add_row("Status", "[bold green]✓ Up to date[/bold green]")
+            border = "green"
+            title = "[bold green]✓ invram-run Up to Date[/bold green]"
+    else:
+        tbl.add_row("Status", f"[bold yellow]! Unable to reach PyPI[/bold yellow] [dim]({rich_escape(str(err or 'offline'))})[/dim]")
+        border = "yellow"
+        title = "[bold cyan]invram-run Update Check[/bold cyan]"
+
+    console.print(
+        Panel(
+            tbl,
+            title=title,
+            subtitle="[dim]Zero Telemetry · https://invram.ai[/dim]",
+            subtitle_align="right",
+            border_style=border,
+            box=box.ROUNDED,
+            padding=(0, 2),
+        )
+    )
+
+
+def render_update_notice_line(installed: str, latest: str, *, as_json: bool = False) -> None:
+    """Render a single polite amber notice line during interactive `invram-run setup`."""
+    if as_json:
+        return
+    if not _use_rich(as_json):
+        print(
+            f"  [update] invram-run v{latest} available (v{installed}) — run `invram-run update`",
+            flush=True,
+        )
+        return
+    console = get_console()
+    console.print(
+        f"  [bold yellow]↑ Update:[/bold yellow] invram-run [bold white]v{rich_escape(str(latest))}[/bold white] "
+        f"[dim](v{rich_escape(str(installed))}) · run[/dim] [bold cyan]invram-run update[/bold cyan]",
+        soft_wrap=True,
+    )
