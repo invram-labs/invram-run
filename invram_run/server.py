@@ -36,6 +36,16 @@ from invram_run._engine.serving.qwen4_dense_loader import (  # type: ignore
     is_qwen4_dense_g8d,
     summarize_qwen4_dense_pack,
 )
+try:
+    from invram_run._engine.serving.mistral5_nano_loader import (  # type: ignore
+        NativeMistral5NanoRuntime,
+        is_mistral5_nano_g8d,
+        summarize_mistral5_nano_pack,
+    )
+except ImportError:
+    NativeMistral5NanoRuntime = None  # type: ignore[assignment,misc]
+    is_mistral5_nano_g8d = None  # type: ignore[assignment]
+    summarize_mistral5_nano_pack = None  # type: ignore[assignment]
 from invram_run._engine.serving.qwen4_loader import (  # type: ignore
     NativeQwen4Drop1Runtime,
     resolve_model_pack_paths,
@@ -333,6 +343,37 @@ class LocalInferenceState:
                         default_enable_thinking=self.enable_thinking,
                     )
                     self._generate_fn = self._native_runtime.generate_stream
+            elif is_mistral5_nano_g8d is not None and is_mistral5_nano_g8d(self.model_path):
+                if max_seq_len is None:
+                    self.max_seq_len = 1048576
+                assert summarize_mistral5_nano_pack is not None
+                m5_info = summarize_mistral5_nano_pack(self.model_path)
+                self.pack_format = "g8d"
+                self.pack_dir = pathlib.Path(m5_info["pack_dir"])
+                self.g8d_path = pathlib.Path(m5_info["g8d_path"])
+                self.g8d_meta = dict(m5_info.get("metadata") or {})
+                self.pack_info = {
+                    "has_g8d": True,
+                    "has_config": True,
+                    "has_tokenizer": bool(m5_info.get("has_tokenizer", False)),
+                    "tablefree": True,
+                    "engram_tiers": [],
+                    "has_engram_int4": False,
+                    "has_vision": bool(m5_info.get("has_vision", False)),
+                    "has_mixed_experts": False,
+                    "has_drafter": bool(m5_info.get("has_mtp", False)),
+                }
+                if model_name == "invram-g8d-local":
+                    self.model_name = self.pack_dir.name if self.model_path.is_dir() else self.g8d_path.stem
+                if load_native_weights and self._generate_fn is None and self.upstream_url is None:
+                    assert NativeMistral5NanoRuntime is not None
+                    self._native_runtime = NativeMistral5NanoRuntime(
+                        self.g8d_path,
+                        kv_mode=("bf16" if self.kv_cache_dtype == "bf16" else "fp8"),
+                        use_mtp=True,
+                        max_seq_len=self.max_seq_len,
+                    )
+                    self._generate_fn = self._native_runtime.generate_stream_request
             else:
                 info = resolve_model_pack_paths(self.model_path)
                 self.pack_info = info
@@ -973,6 +1014,7 @@ def make_invram_run_server(
                     "thinking",
                     "reasoning_effort",
                     "enable_thinking",
+                    "min_p",
                     "chat_template_kwargs",
                     "loop_escape",
                     "loop_cliff_tokens",

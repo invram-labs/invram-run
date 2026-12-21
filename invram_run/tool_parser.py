@@ -20,8 +20,12 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 
 _OPEN_THINK = "<think>"
 _CLOSE_THINK = "</think>"
+_MISTRAL_OPEN_THINK = "[THINK]"
+_MISTRAL_CLOSE_THINK = "[/THINK]"
 _OPEN_TOOL = "<tool_call>"
 _CLOSE_TOOL = "</tool_call>"
+_MISTRAL_OPEN_TOOL = "[TOOL_CALLS]"
+_MISTRAL_ARGS_TAG = "[ARGS]"
 
 _XML_FUNC_RE = re.compile(r"<function\s*=\s*([^>\s]+)\s*>(.*?)</function>", re.DOTALL | re.IGNORECASE)
 _XML_PARAM_RE = re.compile(r"<parameter\s*=\s*([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL | re.IGNORECASE)
@@ -332,13 +336,53 @@ def _partial_tag_suffix_len(buf: str, tags: Tuple[str, ...]) -> int:
     return best
 
 
+def parse_mistral_tool_calls_body(body: str) -> List[Dict[str, Any]]:
+    """Parse Mistral `[TOOL_CALLS]` payload: JSON list/object OR `fn_name[ARGS]{...}`."""
+    s = body.strip()
+    if not s:
+        return []
+    out: List[Dict[str, Any]] = []
+
+    # 1. Mistral v11 / n4-v6 `[TOOL_CALLS]name[ARGS]{...}` format (possibly chained)
+    if _MISTRAL_ARGS_TAG in s:
+        for seg in s.split(_MISTRAL_OPEN_TOOL):
+            seg = seg.strip()
+            if not seg or _MISTRAL_ARGS_TAG not in seg:
+                continue
+            name_part, args_part = seg.split(_MISTRAL_ARGS_TAG, 1)
+            name = name_part.strip()
+            # Optional `[CALL_ID]xxx` prefix stripping
+            if "[CALL_ID]" in name:
+                name = name.split("[CALL_ID]", 1)[0].strip()
+            _, args_dict, args_str = _normalize_tool_call_obj({"name": name, "arguments": args_part.strip()})
+            if name:
+                out.append({"name": name, "arguments": args_dict, "arguments_json": args_str})
+        if out:
+            return out
+
+    # 2. JSON array `[{"name": ..., "arguments": ...}, ...]` or single JSON object
+    try:
+        obj = json.loads(s)
+        items = obj if isinstance(obj, list) else ([obj] if isinstance(obj, dict) else [])
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            name, args_dict, args_str = _normalize_tool_call_obj(it)
+            if name:
+                out.append({"name": name, "arguments": args_dict, "arguments_json": args_str})
+    except Exception:
+        pass
+    return out
+
+
 class IncrementalToolThinkParser:
-    """Low-latency streaming state machine splitting `<think>...</think>` and (optionally) `<tool_call>...</tool_call>`."""
+    """Low-latency streaming state machine splitting `<think>`/`[THINK]` and `<tool_call>`/`[TOOL_CALLS]`."""
 
     def __init__(self, stop_sequences: Optional[Sequence[str]] = None, *, parse_tools: bool = True):
-        self._state = "TEXT"  # "TEXT" | "THINK" | "TOOL"
+        self._state = "TEXT"  # "TEXT" | "THINK" | "TOOL" | "MISTRAL_TOOL"
         self._buf = ""
         self._tool_buf = ""
+        self._think_close_tag = _CLOSE_THINK
         self._parse_tools = bool(parse_tools)
         self._stops = [str(s) for s in (stop_sequences or []) if s]
         self._max_stop_len = max((len(s) for s in self._stops), default=0)
@@ -374,23 +418,39 @@ class IncrementalToolThinkParser:
         while self._buf:
             if self._state == "TEXT":
                 i_think = self._buf.find(_OPEN_THINK)
+                i_mthink = self._buf.find(_MISTRAL_OPEN_THINK)
                 i_tool = self._buf.find(_OPEN_TOOL) if self._parse_tools else -1
-                cands = [(i, kind) for i, kind in ((i_think, "THINK"), (i_tool, "TOOL")) if i != -1]
+                i_mtool = self._buf.find(_MISTRAL_OPEN_TOOL) if self._parse_tools else -1
+                cands = [
+                    (i, kind, tag_len, close_tag)
+                    for i, kind, tag_len, close_tag in (
+                        (i_think, "THINK", len(_OPEN_THINK), _CLOSE_THINK),
+                        (i_mthink, "THINK", len(_MISTRAL_OPEN_THINK), _MISTRAL_CLOSE_THINK),
+                        (i_tool, "TOOL", len(_OPEN_TOOL), _CLOSE_TOOL),
+                        (i_mtool, "MISTRAL_TOOL", len(_MISTRAL_OPEN_TOOL), ""),
+                    )
+                    if i != -1
+                ]
                 if cands:
-                    idx, kind = min(cands, key=lambda x: x[0])
+                    idx, kind, tag_len, close_tag = min(cands, key=lambda x: x[0])
                     if idx > 0:
                         events.append(("text_delta", self._buf[:idx]))
-                    tag_len = len(_OPEN_THINK) if kind == "THINK" else len(_OPEN_TOOL)
                     self._buf = self._buf[idx + tag_len :]
                     self._state = kind
-                    if kind == "TOOL":
+                    if kind == "THINK":
+                        self._think_close_tag = close_tag
+                    elif kind in ("TOOL", "MISTRAL_TOOL"):
                         self._tool_buf = ""
                     continue
                 if final:
                     events.append(("text_delta", self._buf))
                     self._buf = ""
                     break
-                open_tags = (_OPEN_THINK, _OPEN_TOOL) if self._parse_tools else (_OPEN_THINK,)
+                open_tags = (
+                    (_OPEN_THINK, _MISTRAL_OPEN_THINK, _OPEN_TOOL, _MISTRAL_OPEN_TOOL)
+                    if self._parse_tools
+                    else (_OPEN_THINK, _MISTRAL_OPEN_THINK)
+                )
                 hold = max(
                     _partial_tag_suffix_len(self._buf, open_tags),
                     _partial_tag_suffix_len(self._buf, tuple(self._stops)) if self._stops else 0,
@@ -402,11 +462,12 @@ class IncrementalToolThinkParser:
                 break
 
             if self._state == "THINK":
-                i_close = self._buf.find(_CLOSE_THINK)
+                close_tag = self._think_close_tag
+                i_close = self._buf.find(close_tag)
                 if i_close != -1:
                     if i_close > 0:
                         events.append(("thinking_delta", self._buf[:i_close]))
-                    self._buf = self._buf[i_close + len(_CLOSE_THINK) :]
+                    self._buf = self._buf[i_close + len(close_tag) :]
                     self._state = "TEXT"
                     continue
                 if final:
@@ -414,13 +475,27 @@ class IncrementalToolThinkParser:
                     self._buf = ""
                     break
                 hold = max(
-                    _partial_tag_suffix_len(self._buf, (_CLOSE_THINK,)),
+                    _partial_tag_suffix_len(self._buf, (close_tag,)),
                     _partial_tag_suffix_len(self._buf, tuple(self._stops)) if self._stops else 0,
                 )
                 emit_n = len(self._buf) - hold
                 if emit_n > 0:
                     events.append(("thinking_delta", self._buf[:emit_n]))
                     self._buf = self._buf[emit_n:]
+                break
+
+            if self._state == "MISTRAL_TOOL":
+                self._tool_buf += self._buf
+                self._buf = ""
+                if final:
+                    parsed_list = parse_mistral_tool_calls_body(self._tool_buf)
+                    if parsed_list:
+                        for tc in parsed_list:
+                            events.append(("tool_call", tc))
+                    elif self._tool_buf:
+                        events.append(("text_delta", f"{_MISTRAL_OPEN_TOOL}{self._tool_buf}"))
+                    self._tool_buf = ""
+                    self._state = "TEXT"
                 break
 
             if self._state == "TOOL":
@@ -454,6 +529,24 @@ class IncrementalToolThinkParser:
                     self._tool_buf += self._buf[:move_n]
                     self._buf = self._buf[move_n:]
                 break
+
+        if final and self._state == "MISTRAL_TOOL" and self._tool_buf:
+            parsed_list = parse_mistral_tool_calls_body(self._tool_buf)
+            if parsed_list:
+                for tc in parsed_list:
+                    events.append(("tool_call", tc))
+            else:
+                events.append(("text_delta", f"{_MISTRAL_OPEN_TOOL}{self._tool_buf}"))
+            self._tool_buf = ""
+            self._state = "TEXT"
+        elif final and self._state == "TOOL" and self._tool_buf:
+            parsed = parse_single_tool_call_body(self._tool_buf)
+            if parsed is not None:
+                events.append(("tool_call", parsed))
+            else:
+                events.append(("text_delta", f"{_OPEN_TOOL}{self._tool_buf}"))
+            self._tool_buf = ""
+            self._state = "TEXT"
 
         return events
 
