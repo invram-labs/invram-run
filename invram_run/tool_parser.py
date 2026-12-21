@@ -371,7 +371,8 @@ class IncrementalToolThinkParser:
 
     def _drain(self, *, final: bool) -> List[Tuple[str, Any]]:
         events: List[Tuple[str, Any]] = []
-        while self._buf:
+        # At EOF the entire body may already have moved into _tool_buf.
+        while self._buf or (final and not self.stopped and self._state == "TOOL" and self._tool_buf):
             if self._state == "TEXT":
                 i_think = self._buf.find(_OPEN_THINK)
                 i_tool = self._buf.find(_OPEN_TOOL) if self._parse_tools else -1
