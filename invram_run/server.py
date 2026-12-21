@@ -217,6 +217,7 @@ class LocalInferenceState:
         self._generate_fn = generate_fn
         self._started_at: float = time.time()
         self._stats_lock = threading.Lock()
+        self._runtime_lock = threading.RLock()
         self._last_tok_s: float = 0.0
         self._live_tok_s: float = 0.0
         self._last_ttft_ms: Optional[float] = None
@@ -377,35 +378,40 @@ class LocalInferenceState:
         if self.park_mode == "ram" and self.park_idle_seconds > 0.0 and self._native_runtime is not None:
             def _idle_park_loop() -> None:
                 while not self._park_stop_ev.wait(timeout=min(5.0, max(0.5, self.park_idle_seconds * 0.25))):
-                    rt = self._native_runtime
-                    if rt is not None and not rt.is_parked:
-                        if (time.time() - float(getattr(rt, "_last_request_ts", 0.0))) >= self.park_idle_seconds:
-                            try:
-                                rt.park_to_ram()
-                            except Exception:
-                                pass
+                    with self._runtime_lock:
+                        rt = self._native_runtime
+                        if rt is not None and not bool(getattr(rt, "is_parked", False)):
+                            if (time.time() - float(getattr(rt, "_last_request_ts", 0.0))) >= self.park_idle_seconds:
+                                try:
+                                    rt.park_to_ram()
+                                except Exception:
+                                    pass
 
             self._park_thread = threading.Thread(target=_idle_park_loop, name="invram-idle-park", daemon=True)
             self._park_thread.start()
 
     def park_to_ram(self) -> Dict[str, Any]:
-        if self._native_runtime is not None:
-            return self._native_runtime.park_to_ram()
-        return {"parked": False, "native_runtime_loaded": False}
+        with self._runtime_lock:
+            if self._native_runtime is not None and hasattr(self._native_runtime, "park_to_ram"):
+                return self._native_runtime.park_to_ram()
+        return {"parked": False, "native_runtime_loaded": self._native_runtime is not None}
 
     def wake_from_ram(self) -> Dict[str, Any]:
-        if self._native_runtime is not None:
-            return self._native_runtime.wake_from_ram()
-        return {"parked": False, "native_runtime_loaded": False}
+        with self._runtime_lock:
+            if self._native_runtime is not None and hasattr(self._native_runtime, "wake_from_ram"):
+                return self._native_runtime.wake_from_ram()
+        return {"parked": False, "native_runtime_loaded": self._native_runtime is not None}
 
     def close(self) -> None:
         self._park_stop_ev.set()
-        if self._native_runtime is not None:
-            self._native_runtime.close()
-            self._native_runtime = None
-        if self._g8d_reader is not None:
-            self._g8d_reader.close()
-            self._g8d_reader = None
+        with self._runtime_lock:
+            if self._native_runtime is not None:
+                if hasattr(self._native_runtime, "close"):
+                    self._native_runtime.close()
+                self._native_runtime = None
+            if self._g8d_reader is not None:
+                self._g8d_reader.close()
+                self._g8d_reader = None
 
     def match_and_register_prefix(self, messages: List[Dict[str, Any]]) -> Tuple[Optional[str], int]:
         norm_msgs = normalize_messages_strip_think(messages)
@@ -550,9 +556,10 @@ class LocalInferenceState:
         except Exception:
             pass
 
+        vis_obj = getattr(rt, "vision", None) if rt is not None else None
         vis_st = (
-            rt.vision.status()
-            if (rt is not None and hasattr(rt, "vision"))
+            vis_obj.status()
+            if (vis_obj is not None and hasattr(vis_obj, "status"))
             else {
                 "available": bool(self.pack_info.get("has_vision") or self.g8d_meta.get("has_vision")),
                 "loaded": False,
@@ -601,7 +608,7 @@ class LocalInferenceState:
             "has_vision": bool(vis_st.get("available")),
             "vision_vram_mb": float(vis_st.get("vision_vram_mb", 0.0)),
             "park_mode": self.park_mode,
-            "parked": bool(rt.is_parked) if rt is not None else False,
+            "parked": bool(getattr(rt, "is_parked", False)) if rt is not None else False,
             "enable_thinking": self.enable_thinking,
             "loop_escape_mode": self.loop_escape_mode,
             "engram_tier": self.engram_tier,
@@ -615,19 +622,38 @@ class LocalInferenceState:
 
     def generate_stream(self, oai_req: Dict[str, Any]) -> Tuple[Iterable[str], int, int]:
         if self._native_runtime is not None:
-            if hasattr(self._native_runtime, "generate_stream_request"):
-                it, p_toks, max_new = self._native_runtime.generate_stream_request(oai_req)
-            else:
-                it, p_toks, max_new = self._native_runtime.generate_stream(oai_req)
+            self._runtime_lock.acquire()
+            try:
+                rt = self._native_runtime
+                if hasattr(rt, "generate_stream_request"):
+                    it, p_toks, max_new = rt.generate_stream_request(oai_req)
+                else:
+                    it, p_toks, max_new = rt.generate_stream(oai_req)
+            except Exception:
+                self._runtime_lock.release()
+                raise
+
+            lock_released = False
+
+            def _release_once() -> None:
+                nonlocal lock_released
+                if not lock_released:
+                    lock_released = True
+                    self._runtime_lock.release()
 
             def _sync_stats_iter() -> Iterable[str]:
                 try:
                     yield from it
                 finally:
-                    if hasattr(it, "close"):
-                        it.close()
-                    if self._native_runtime is not None:
-                        self.last_loop_escape_stats = dict(self._native_runtime.last_loop_escape_stats)
+                    try:
+                        if hasattr(it, "close"):
+                            it.close()
+                        if self._native_runtime is not None:
+                            les = getattr(self._native_runtime, "last_loop_escape_stats", None)
+                            if isinstance(les, dict):
+                                self.last_loop_escape_stats = dict(les)
+                    finally:
+                        _release_once()
 
             return self._wrap_telemetry_stream(_sync_stats_iter(), p_toks), p_toks, max_new
         if self._generate_fn is not None:
@@ -717,11 +743,17 @@ def make_invram_run_server(
                 self._send_json(200, state.get_live_stats())
             elif req_path in ("/health", "/healthz"):
                 rt = state._native_runtime
-                vis_st = rt.vision.status() if (rt is not None and hasattr(rt, "vision")) else {
-                    "available": bool(state.pack_info.get("has_vision")),
-                    "loaded": False,
-                    "vision_vram_mb": 0.0,
-                }
+                vis_obj = getattr(rt, "vision", None) if rt is not None else None
+                vis_st = (
+                    vis_obj.status()
+                    if (vis_obj is not None and hasattr(vis_obj, "status"))
+                    else {
+                        "available": bool(state.pack_info.get("has_vision")),
+                        "loaded": False,
+                        "vision_vram_mb": 0.0,
+                    }
+                )
+                rt_les = getattr(rt, "last_loop_escape_stats", None) if rt is not None else None
                 self._send_json(
                     200,
                     {
@@ -742,14 +774,16 @@ def make_invram_run_server(
                         "loop_escape_mode": state.loop_escape_mode,
                         "loop_cliff_tokens": state.loop_cliff_tokens,
                         "last_loop_escape": (
-                            dict(rt.last_loop_escape_stats)
-                            if (rt is not None and hasattr(rt, "last_loop_escape_stats"))
-                            else dict(state.last_loop_escape_stats)
+                            dict(rt_les) if isinstance(rt_les, dict) else dict(state.last_loop_escape_stats)
                         ),
                         "tablefree": state.tablefree,
-                        "v11_mixed_experts": bool(rt.is_v11_mixed_experts) if rt is not None else bool(state.pack_info.get("has_mixed_experts")),
+                        "v11_mixed_experts": (
+                            bool(getattr(rt, "is_v11_mixed_experts", False))
+                            if rt is not None
+                            else bool(state.pack_info.get("has_mixed_experts"))
+                        ),
                         "park_mode": state.park_mode,
-                        "parked": bool(rt.is_parked) if rt is not None else False,
+                        "parked": bool(getattr(rt, "is_parked", False)) if rt is not None else False,
                         "vision_available": bool(vis_st.get("available")),
                         "vision_vram_mb": float(vis_st.get("vision_vram_mb", 0.0)),
                         "g8d_loaded": bool(state.g8d_meta),
@@ -795,49 +829,65 @@ def make_invram_run_server(
                 allow_tools = bool(req.get("tools")) and req.get("tool_choice") != "none"
                 _, matched = state.match_and_register_prefix(msgs)
                 model_id = str(req.get("model") or state.model_name)
-                try:
-                    chunks, p_toks, _ = state.generate_stream(req)
-                except Exception as exc:
-                    self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
-                    return
-                prefix_hdr = (
-                    getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
-                    if state._native_runtime is not None
-                    else matched
-                )
-                with state._stats_lock:
-                    state._last_prefix_hit_tokens = int(prefix_hdr or 0)
-                if req.get("stream"):
-                    stream_opts = req.get("stream_options")
-                    inc_usage = True if not isinstance(stream_opts, dict) else bool(stream_opts.get("include_usage", True))
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.send_header("X-InVRAM-Prefix-Matched", str(prefix_hdr))
-                    self.send_header("Connection", "close")
-                    self.end_headers()
+                with state._runtime_lock:
                     try:
-                        for ev in _stream_text_as_openai_sse(
-                            chunks,
-                            model=model_id,
-                            stop_sequences=stops,
-                            parse_tools=allow_tools,
-                            prompt_tokens=p_toks,
-                            include_usage=inc_usage,
-                        ):
-                            self.wfile.write(ev)
-                            self.wfile.flush()
+                        chunks, p_toks, _ = state.generate_stream(req)
                     except Exception as exc:
-                        err_ev = f"data: {json.dumps({'error': {'type': type(exc).__name__, 'message': str(exc)}})}\n\n"
-                        self.wfile.write(err_ev.encode("utf-8"))
-                        self.wfile.flush()
-                    self.close_connection = True
-                    return
-                try:
-                    emitted = list(chunks)
-                except Exception as exc:
-                    self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
-                    return
+                        self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
+                        return
+                    prefix_hdr = (
+                        getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
+                        if state._native_runtime is not None
+                        else matched
+                    )
+                    with state._stats_lock:
+                        state._last_prefix_hit_tokens = int(prefix_hdr or 0)
+                    if req.get("stream"):
+                        stream_opts = req.get("stream_options")
+                        inc_usage = True if not isinstance(stream_opts, dict) else bool(stream_opts.get("include_usage", True))
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("X-InVRAM-Prefix-Matched", str(prefix_hdr))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        try:
+                            for ev in _stream_text_as_openai_sse(
+                                chunks,
+                                model=model_id,
+                                stop_sequences=stops,
+                                parse_tools=allow_tools,
+                                prompt_tokens=p_toks,
+                                include_usage=inc_usage,
+                            ):
+                                self.wfile.write(ev)
+                                self.wfile.flush()
+                        except Exception as exc:
+                            try:
+                                err_ev = f"data: {json.dumps({'error': {'type': type(exc).__name__, 'message': str(exc)}})}\n\n"
+                                self.wfile.write(err_ev.encode("utf-8"))
+                                self.wfile.flush()
+                            except Exception:
+                                pass
+                        finally:
+                            if hasattr(chunks, "close"):
+                                try:
+                                    chunks.close()  # type: ignore[attr-defined]
+                                except Exception:
+                                    pass
+                        self.close_connection = True
+                        return
+                    try:
+                        emitted = list(chunks)
+                    except Exception as exc:
+                        self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
+                        return
+                    finally:
+                        if hasattr(chunks, "close"):
+                            try:
+                                chunks.close()  # type: ignore[attr-defined]
+                            except Exception:
+                                pass
                 c_toks = len(emitted)
                 parsed = parse_assistant_output(
                     "".join(emitted), stop_sequences=stops, id_prefix="call_", parse_tools=allow_tools
@@ -933,48 +983,64 @@ def make_invram_run_server(
                 allow_tools = bool(oai_req.get("tools")) and oai_req.get("tool_choice") != "none"
                 _, matched = state.match_and_register_prefix(oai_req.get("messages") or [])
                 model_id = str(oai_req.get("model") or state.model_name)
-                try:
-                    chunks, p_toks, _ = state.generate_stream(oai_req)
-                except Exception as exc:
-                    self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
-                    return
-                prefix_hdr = (
-                    getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
-                    if state._native_runtime is not None
-                    else matched
-                )
-                with state._stats_lock:
-                    state._last_prefix_hit_tokens = int(prefix_hdr or 0)
-                if req.get("stream"):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.send_header("X-InVRAM-Prefix-Matched", str(prefix_hdr))
-                    self.send_header("Connection", "close")
-                    self.end_headers()
+                with state._runtime_lock:
                     try:
-                        for ev in stream_anthropic_sse(
-                            chunks,
-                            model=model_id,
-                            input_tokens=p_toks,
-                            cache_read_input_tokens=prefix_hdr if state._native_runtime is not None else 0,
-                            stop_sequences=stops,
-                            parse_tools=allow_tools,
-                        ):
-                            self.wfile.write(ev)
-                            self.wfile.flush()
+                        chunks, p_toks, _ = state.generate_stream(oai_req)
                     except Exception as exc:
-                        err_ev = f"event: error\ndata: {json.dumps({'type': 'error', 'error': {'type': type(exc).__name__, 'message': str(exc)}})}\n\n"
-                        self.wfile.write(err_ev.encode("utf-8"))
-                        self.wfile.flush()
-                    self.close_connection = True
-                    return
+                        self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
+                        return
+                    prefix_hdr = (
+                        getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
+                        if state._native_runtime is not None
+                        else matched
+                    )
+                    with state._stats_lock:
+                        state._last_prefix_hit_tokens = int(prefix_hdr or 0)
+                    if req.get("stream"):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("X-InVRAM-Prefix-Matched", str(prefix_hdr))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        try:
+                            for ev in stream_anthropic_sse(
+                                chunks,
+                                model=model_id,
+                                input_tokens=p_toks,
+                                cache_read_input_tokens=prefix_hdr if state._native_runtime is not None else 0,
+                                stop_sequences=stops,
+                                parse_tools=allow_tools,
+                            ):
+                                self.wfile.write(ev)
+                                self.wfile.flush()
+                        except Exception as exc:
+                            try:
+                                err_ev = f"event: error\ndata: {json.dumps({'type': 'error', 'error': {'type': type(exc).__name__, 'message': str(exc)}})}\n\n"
+                                self.wfile.write(err_ev.encode("utf-8"))
+                                self.wfile.flush()
+                            except Exception:
+                                pass
+                        finally:
+                            if hasattr(chunks, "close"):
+                                try:
+                                    chunks.close()  # type: ignore[attr-defined]
+                                except Exception:
+                                    pass
+                        self.close_connection = True
+                        return
 
-                try:
-                    emitted = list(chunks)
-                except Exception as exc:
-                    self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
-                    return
+                    try:
+                        emitted = list(chunks)
+                    except Exception as exc:
+                        self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
+                        return
+                    finally:
+                        if hasattr(chunks, "close"):
+                            try:
+                                chunks.close()  # type: ignore[attr-defined]
+                            except Exception:
+                                pass
                 c_toks = len(emitted)
                 parsed = parse_assistant_output(
                     "".join(emitted), stop_sequences=stops, id_prefix="toolu_", parse_tools=allow_tools

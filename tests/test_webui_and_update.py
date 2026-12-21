@@ -276,7 +276,7 @@ def test_update_command_and_setup_opt_out(capsys=None) -> None:
     fake_payload = {
         "ok": True,
         "installed_version": "0.2.15",
-        "latest_version": "0.2.16",
+        "latest_version": "0.2.17",
         "update_available": True,
         "upgrade_command": "pip install -U invram-run",
         "pypi_url": "https://pypi.org/project/invram-run/",
@@ -288,7 +288,7 @@ def test_update_command_and_setup_opt_out(capsys=None) -> None:
     assert rc == 0
     parsed = json.loads("\n".join(buf))
     assert parsed["update_available"] is True
-    assert parsed["latest_version"] == "0.2.16"
+    assert parsed["latest_version"] == "0.2.17"
 
     # 2. Non-interactive setup (--yes / --json) NEVER triggers check_pypi_update
     setup_args = argparse.Namespace(

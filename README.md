@@ -1,4 +1,4 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.16`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.17`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -131,8 +131,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's new in v0.2.4–v0.2.16 (Demand-Paged KV, Suffix Caching, Offline WebUI, Live Telemetry, 5-Model TUI, 1M Default, Pascal sm_61, Docker/WSL2)</summary>
+<summary>What's new in v0.2.4–v0.2.17 (Concurrent Request Safety, Demand-Paged KV, Suffix Caching, Offline WebUI, Live Telemetry, 5-Model TUI, 1M Default, Pascal sm_61, Docker/WSL2)</summary>
 
+- **`v0.2.17` Concurrent Request Safety & Endpoint Stability:** Serializes concurrent HTTP requests cleanly on single-slot local runtimes (zero KV/state corruption across simultaneous clients), guards `/health` & `/v1/invram/stats` when vision is inactive (`None`), and hardens non-streaming (`stream=false`) completions and eager fallback paths.
 - **`v0.2.16` Demand-Paged KV (`-1.32 GiB` Boot VRAM) & Coding-Agent Suffix Caching:** Grows KV cache pages on demand instead of pre-allocating full long-context slabs at startup (reclaiming up to `1.32 GiB` of boot VRAM for cleaner desktop headroom) and adds multi-turn coding-agent suffix caching for faster iterative edit/diff loops with zero logit bleed.
 - **`v0.2.15` Live Telemetry, Export & Diagnostics:** `GET /v1/invram/stats` and the offline Web Dashboard now display live prefix-cache hit tokens, active KV cache MiB, speculative decode multiplier, and client-side JSON/Markdown chat export; `invram-run inspect` surfaces advisory `config.json` parity checks; fixed DeepSeek-V4.1 interactive `serve` TTY picker.
 - **`v0.2.14` Built-in 100% Offline Local Web Dashboard & `invram-run update`:** `GET /` serves a zero-dependency local WebUI (`serve --open`) with strict zero-egress CSP, live VRAM/`tok/s`/context telemetry, streaming multimodal playground, GPU Park/Wake, and 1-click 7-client integration; added `invram-run update [--check] [--yes] [--json]`.
@@ -181,6 +182,6 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 
 Paste into **Hermes, Claude Code, Cursor, Codex, or ChatGPT**:
 
-> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.16+`) and set up Qwen4-35B (8GB or 12GB-1M), Qwen4-27B-Dense (12GB-1M), Muse-Glimmer-1.5-30B (12GB-1M + Vision/Video), or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
+> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.17+`) and set up Qwen4-35B (8GB or 12GB-1M), Qwen4-27B-Dense (12GB-1M), Muse-Glimmer-1.5-30B (12GB-1M + Vision/Video), or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
 
 More detail: [AGENT_INSTALL.md](AGENT_INSTALL.md) · [GUIDE.md](GUIDE.md) · [SKILL.md](SKILL.md).

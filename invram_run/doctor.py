@@ -76,7 +76,7 @@ def _probe_engine() -> Dict[str, Any]:
         info["safetensors_ok"] = True
     except Exception as exc:
         info["safetensors_ok"] = False
-        info["errors"].append(f"safetensors missing (required for dense .cpro packs; `pip install safetensors`): {exc}")
+        info["errors"].append(f"safetensors missing (required for sharded model packs; `pip install safetensors`): {exc}")
 
     try:
         import invram_run._engine as _eng  # type: ignore
@@ -91,7 +91,7 @@ def _probe_engine() -> Dict[str, Any]:
         for label, mod_name in (
             ("g8d_container", "invram_run._engine.format.g8d"),
             ("runtime_loader", "invram_run._engine.serving.qwen4_loader"),
-            ("cpro_dense_loader", "invram_run._engine.serving.cpro_loader"),
+            ("dense_loader", "invram_run._engine.serving.qwen4_dense_loader"),
             ("deepseek_v4_loader", "invram_run._engine.serving.deepseek_v4_loader"),
             ("prefix_cache", "invram_run._engine.serving.prefix_ring"),
             ("anthropic_shim", "invram_run._engine.serving.anthropic_shim"),
