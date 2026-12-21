@@ -1567,11 +1567,7 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
                 ],
                 default_value="ram",
             )
-        eff_max_seq_len = (
-            int(args.max_seq_len)
-            if args.max_seq_len is not None
-            else (DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN if is_dsv4_serve else DEFAULT_MAX_SEQ_LEN)
-        )
+        eff_max_seq_len = int(args.max_seq_len) if args.max_seq_len is not None else None
         state = LocalInferenceState(
             model_path=args.model,
             model_name=args.model_name,
