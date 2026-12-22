@@ -459,9 +459,90 @@ def test_enable_thinking_and_no_think_controls() -> None:
     print("[PASS 4/4] enable_thinking=False / reasoning_effort='none' / --no-think prompt rendering verified!")
 
 
+def test_unified_diff_space_preservation_and_finish_reason_length() -> None:
+    """#192 regression: preserve trailing/leading spaces in unified diffs & report finish_reason='length' on max_tokens."""
+    # 1. diff_09_py_two_hunks ends with a single-space blank context line `" "`!
+    diff_09 = (
+        "--- a/cfg.py\n"
+        "+++ b/cfg.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        "-TIMEOUT = 5\n"
+        "+TIMEOUT = 30\n"
+        " \n"
+        " RETRIES = 2\n"
+        "@@ -6,3 +6,3 @@\n"
+        "-DEBUG = True\n"
+        "+DEBUG = False\n"
+        " "
+    )
+    raw = f"[THINK]checking hunk lines[/THINK]\n{diff_09}\n"
+    parsed = parse_assistant_output(raw, parse_tools=False)
+    assert parsed["thinking"] == "checking hunk lines"
+    assert parsed["text"] == diff_09, f"Trailing space corrupted: {parsed['text']!r}"
+    assert parsed["text"].endswith("\n "), f"Missing trailing blank context line: {parsed['text']!r}"
+
+    # 2. Leading single-space chunk in OpenAI SSE must NOT be dropped!
+    sse_events = list(
+        stream_openai_sse(["[THINK]ok[/THINK]", "\n", " ", "    return x\n"], model="m5", parse_tools=False)
+    )
+    deltas = []
+    for raw_ev in sse_events:
+        s = raw_ev.decode("utf-8").strip()
+        if s.startswith("data: {"):
+            ev = json.loads(s[len("data: "):])
+            ch = ev.get("choices") or []
+            if ch and "content" in ch[0].get("delta", {}):
+                deltas.append(ch[0]["delta"]["content"])
+    assert "".join(deltas) == "     return x\n", f"SSE dropped leading space: {deltas!r}"
+
+    # 3. Non-streaming & streaming finish_reason='length' when hitting max_tokens!
+    def _long_gen(req):
+        max_n = int(req.get("max_tokens") or 5)
+        return iter(["tok " for _ in range(max_n)]), 10, max_n
+
+    state = LocalInferenceState(model_name="m5-len-test", load_native_weights=False, generate_fn=_long_gen)
+    srv = make_invram_run_server("127.0.0.1", 0, state)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        # Non-streaming: 4 tokens == max_tokens=4 -> finish_reason == "length"
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "m5-len-test", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        assert body["choices"][0]["finish_reason"] == "length", f"Expected length, got {body}"
+
+        # Streaming SSE: 4 tokens == max_tokens=4 -> finish_reason == "length"
+        req_s = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({"model": "m5-len-test", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, "stream": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req_s, timeout=10) as resp:
+            raw_sse = resp.read().decode("utf-8")
+        fin_reasons = []
+        for line in raw_sse.splitlines():
+            if line.startswith("data: {"):
+                ev = json.loads(line[len("data: "):])
+                ch = ev.get("choices") or []
+                if ch and ch[0].get("finish_reason") is not None:
+                    fin_reasons.append(ch[0]["finish_reason"])
+        assert fin_reasons == ["length"], f"Expected streaming finish_reason=['length'], got {fin_reasons}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        state.close()
+    print("[PASS 5/5] unified_diff space preservation (diff_09 trailing ' ') & finish_reason='length' verified!")
+
+
 if __name__ == "__main__":
     test_prompt_formatting_and_parsers()
     test_claude_code_multiturn_anthropic_roundtrip()
     test_openai_cursor_codex_tool_roundtrip()
     test_enable_thinking_and_no_think_controls()
-    print("[ALL PASS] Claude Code + OpenAI tool-use + SSE usage + thinking-toggle audit suite 4/4 PASSED!")
+    test_unified_diff_space_preservation_and_finish_reason_length()
+    print("[ALL PASS] Claude Code + OpenAI tool-use + SSE usage + diff-hygiene + finish_reason audit suite 5/5 PASSED!")

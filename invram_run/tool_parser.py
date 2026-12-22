@@ -575,7 +575,8 @@ def parse_assistant_output(
             tool_calls.append(tc)
     return {
         "thinking": "".join(think_parts).strip(),
-        "text": "".join(text_parts).strip(),
+        # Strip only leading/trailing CR/LF — NEVER spaces/tabs (preserves ` ` blank context lines in unified diffs!)
+        "text": "".join(text_parts).strip("\r\n"),
         "tool_calls": tool_calls,
     }
 
@@ -588,6 +589,8 @@ def stream_openai_sse(
     parse_tools: bool = True,
     prompt_tokens: Optional[int] = None,
     include_usage: bool = True,
+    max_tokens: Optional[int] = None,
+    finish_reason_fn: Optional[Any] = None,
 ) -> Iterator[bytes]:
     """Stream model text chunks as OpenAI `/v1/chat/completions` SSE with `reasoning_content` + optional `tool_calls`."""
     cid = completion_id or f"chatcmpl-{uuid.uuid4().hex[:16]}"
@@ -615,7 +618,8 @@ def stream_openai_sse(
                 }
                 yield f"data: {json.dumps(ev)}\n\n".encode("utf-8")
             elif ev_type == "text_delta" and val:
-                if not sent_text and not val.strip():
+                # Skip leading pure newline chunks between `</think>` and content, but preserve leading spaces (` `)!
+                if not sent_text and not val.strip("\r\n"):
                     continue
                 sent_text = True
                 delta = {"content": val}
@@ -683,7 +687,15 @@ def stream_openai_sse(
             break
     yield from _emit_events(parser.finish())
 
-    finish_reason = "tool_calls" if tc_idx > 0 else "stop"
+    hit_length = False
+    if callable(finish_reason_fn):
+        try:
+            hit_length = finish_reason_fn(c_toks) == "length"
+        except Exception:
+            hit_length = False
+    elif max_tokens is not None and int(max_tokens) > 0 and c_toks >= int(max_tokens) and not parser.stopped:
+        hit_length = True
+    finish_reason = "tool_calls" if tc_idx > 0 else ("length" if hit_length else "stop")
     end_ev = {
         "id": cid,
         "object": "chat.completion.chunk",
@@ -775,8 +787,8 @@ def stream_anthropic_sse(
                     {"type": "content_block_delta", "index": block_idx, "delta": {"type": "thinking_delta", "thinking": val}},
                 )
             elif ev_type == "text_delta" and val:
-                # Skip leading pure-whitespace fragments (e.g. newline between `</think>` and `<tool_call>`)
-                if open_block_type != "text" and not val.strip():
+                # Skip leading pure newline fragments (e.g. `\n` between `</think>` and content), preserve leading spaces!
+                if open_block_type != "text" and not val.strip("\r\n"):
                     continue
                 if open_block_type != "text":
                     yield from _close_open()

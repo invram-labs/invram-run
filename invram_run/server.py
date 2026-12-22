@@ -106,7 +106,11 @@ def _extract_stop_sequences(req: Dict[str, Any]) -> Optional[List[str]]:
     return None
 
 
-def _build_openai_assistant_message(parsed: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+def _build_openai_assistant_message(
+    parsed: Dict[str, Any],
+    *,
+    hit_length: bool = False,
+) -> Tuple[Dict[str, Any], str]:
     msg: Dict[str, Any] = {"role": "assistant"}
     if parsed["thinking"]:
         msg["reasoning_content"] = parsed["thinking"]
@@ -123,7 +127,7 @@ def _build_openai_assistant_message(parsed: Dict[str, Any]) -> Tuple[Dict[str, A
         ]
         return msg, "tool_calls"
     msg["content"] = parsed["text"]
-    return msg, "stop"
+    return msg, ("length" if hit_length else "stop")
 
 
 def _simple_prompt_tokens(messages: List[Dict[str, Any]]) -> List[int]:
@@ -872,10 +876,25 @@ def make_invram_run_server(
                 model_id = str(req.get("model") or state.model_name)
                 with state._runtime_lock:
                     try:
-                        chunks, p_toks, _ = state.generate_stream(req)
+                        chunks, p_toks, max_new = state.generate_stream(req)
                     except Exception as exc:
                         self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
                         return
+                    explicit_max = req.get("max_tokens") if req.get("max_tokens") is not None else req.get("max_completion_tokens")
+                    req_max_toks = int(explicit_max) if explicit_max is not None else 0
+
+                    def _resolve_finish_reason(emitted_count: int) -> str:
+                        rt_fr = (
+                            getattr(state._native_runtime, "_last_finish_reason", None)
+                            if state._native_runtime is not None
+                            else None
+                        )
+                        if rt_fr in ("length", "stop"):
+                            return str(rt_fr)
+                        if req_max_toks > 0 and emitted_count >= req_max_toks:
+                            return "length"
+                        return "stop"
+
                     prefix_hdr = (
                         getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
                         if state._native_runtime is not None
@@ -900,6 +919,7 @@ def make_invram_run_server(
                                 parse_tools=allow_tools,
                                 prompt_tokens=p_toks,
                                 include_usage=inc_usage,
+                                finish_reason_fn=_resolve_finish_reason,
                             ):
                                 self.wfile.write(ev)
                                 self.wfile.flush()
@@ -933,7 +953,8 @@ def make_invram_run_server(
                 parsed = parse_assistant_output(
                     "".join(emitted), stop_sequences=stops, id_prefix="call_", parse_tools=allow_tools
                 )
-                oai_msg, finish_reason = _build_openai_assistant_message(parsed)
+                hit_len = _resolve_finish_reason(c_toks) == "length"
+                oai_msg, finish_reason = _build_openai_assistant_message(parsed, hit_length=hit_len)
                 self._send_json(
                     200,
                     {
@@ -1087,7 +1108,14 @@ def make_invram_run_server(
                 parsed = parse_assistant_output(
                     "".join(emitted), stop_sequences=stops, id_prefix="toolu_", parse_tools=allow_tools
                 )
-                oai_msg, finish_reason = _build_openai_assistant_message(parsed)
+                rt_fr_a = (
+                    getattr(state._native_runtime, "_last_finish_reason", None)
+                    if state._native_runtime is not None
+                    else None
+                )
+                exp_max_a = oai_req.get("max_tokens") if oai_req.get("max_tokens") is not None else 0
+                hit_len_a = (rt_fr_a == "length") or (rt_fr_a is None and int(exp_max_a or 0) > 0 and c_toks >= int(exp_max_a))
+                oai_msg, finish_reason = _build_openai_assistant_message(parsed, hit_length=hit_len_a)
                 oai_resp = {
                     "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
                     "model": model_id,
