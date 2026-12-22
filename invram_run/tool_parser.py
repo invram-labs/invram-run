@@ -295,7 +295,7 @@ def format_qwen_chat_prompt(
     )
 
     if use_qwen4:
-        # Zero-dep exact mirror of Qwen4's native XML ChatML protocol (`encoding_qwen4.py` / `chat_template.jinja`)
+        # Zero-dep exact match of Qwen4's native XML ChatML protocol (`encoding_qwen4.py` / `chat_template.jinja`)
         effort = "high" if enable_thinking else "off"
         parts4: List[str] = []
         lead_sys = f"Reasoning effort is set to {effort}."

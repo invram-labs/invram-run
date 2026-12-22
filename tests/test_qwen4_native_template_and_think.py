@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
+# Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
 """Regression tests for GH Issue #4: Qwen4 native chat template, zero-dep XML fallback, and initial_state='THINK'."""
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ TOOLS_SAMPLE = [
 
 
 class MockQwen4PythonTokenizer:
-    """Mirrors `Qwen4Tokenizer`: `chat_template=None`, Python `apply_chat_template` override + `tokenize_segment`."""
+    """Matches `Qwen4Tokenizer`: `chat_template=None`, Python `apply_chat_template` override + `tokenize_segment`."""
 
     chat_template = None
     vocab_size = 248320
