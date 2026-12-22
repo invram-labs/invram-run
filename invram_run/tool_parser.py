@@ -45,6 +45,21 @@ _QWEN_TOOLS_HEADER = (
     "</tool_call>"
 )
 
+_QWEN4_TOOLS_HEADER = (
+    "\n\n# Tools\n\n"
+    "You may call one or more functions to assist with the user query.\n\n"
+    "You are provided with function signatures within <tools></tools> XML tags:\n"
+    "<tools>\n{tools_json}\n</tools>\n\n"
+    "If you choose to call a function, use exactly this format:\n"
+    "<tool_call>\n"
+    "<function={function-name}>\n"
+    "<parameter={parameter-name}>\n"
+    "{parameter-value}\n"
+    "</parameter>\n"
+    "</function>\n"
+    "</tool_call>"
+)
+
 
 def flatten_message_content(content: Any) -> str:
     """Flatten OpenAI/Anthropic string or list-of-blocks message content to plain text."""
@@ -171,6 +186,77 @@ def resolve_enable_thinking(req: Optional[Dict[str, Any]], *, default: bool = Tr
     return bool(default)
 
 
+def _has_native_chat_template(tokenizer: Any) -> bool:
+    """Return True if `tokenizer` has a Jinja `chat_template` OR overrides `apply_chat_template` in Python (e.g. Qwen4)."""
+    if tokenizer is None:
+        return False
+    if getattr(tokenizer, "chat_template", None):
+        return True
+    if not callable(getattr(tokenizer, "apply_chat_template", None)):
+        return False
+    cls = type(tokenizer)
+    cls_name = cls.__name__.lower()
+    if "qwen4" in cls_name or hasattr(tokenizer, "tokenize_segment"):
+        return True
+    fn = getattr(cls, "apply_chat_template", None)
+    qual = str(getattr(fn, "__qualname__", "") or "")
+    owner = qual.split(".", 1)[0] if "." in qual else ""
+    if owner and owner not in (
+        "PreTrainedTokenizerBase",
+        "PreTrainedTokenizer",
+        "PreTrainedTokenizerFast",
+        "TokenizersBackend",
+    ):
+        return True
+    return False
+
+
+def _is_qwen4_tokenizer(tokenizer: Any) -> bool:
+    """Detect Qwen4 tokenizers (vocab >= 248000, `<tool_call>`=248058, or `Qwen4*` class) for native XML fallback."""
+    if tokenizer is None:
+        return False
+    if "qwen4" in type(tokenizer).__name__.lower() or hasattr(tokenizer, "tokenize_segment"):
+        return True
+    try:
+        vs = int(getattr(tokenizer, "vocab_size", 0) or 0)
+        if vs >= 248000:
+            return True
+    except Exception:
+        pass
+    try:
+        conv = getattr(tokenizer, "convert_tokens_to_ids", None)
+        if callable(conv) and conv("<tool_call>") == 248058 and conv("</tool_call>") == 248059:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _format_qwen4_xml_tool_call(name: str, args_dict: Dict[str, Any]) -> str:
+    lines: List[str] = ["<tool_call>", f"<function={name}>"]
+    for k, v in args_dict.items():
+        v_str = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        lines.append(f"<parameter={k}>")
+        lines.append(v_str)
+        lines.append("</parameter>")
+    lines.append("</function>")
+    lines.append("</tool_call>")
+    return "\n".join(lines)
+
+
+def _prepare_template_messages(
+    norm_msgs: Sequence[Dict[str, Any]],
+    tc_note: str,
+) -> List[Dict[str, Any]]:
+    tmpl_msgs = [dict(m) for m in norm_msgs]
+    if tc_note:
+        if tmpl_msgs and tmpl_msgs[0].get("role") == "system":
+            tmpl_msgs[0]["content"] = (tmpl_msgs[0].get("content") or "") + tc_note
+        else:
+            tmpl_msgs.insert(0, {"role": "system", "content": tc_note.strip()})
+    return tmpl_msgs
+
+
 def format_qwen_chat_prompt(
     messages: Sequence[Dict[str, Any]],
     *,
@@ -178,6 +264,7 @@ def format_qwen_chat_prompt(
     tool_choice: Any = None,
     tokenizer: Any = None,
     enable_thinking: bool = True,
+    protocol: str = "auto",
 ) -> str:
     """Render OpenAI-normalized messages + tools + tool_choice into a Qwen3/Qwen4 ChatML prompt."""
     norm_msgs = normalize_openai_messages(messages)
@@ -185,15 +272,10 @@ def format_qwen_chat_prompt(
     tc_note = _tool_choice_instruction(tool_choice)
     no_think_suffix = "<think>\n\n</think>\n"
 
-    # Prefer the model's native tokenizer chat template when present and compatible
-    if tokenizer is not None and getattr(tokenizer, "chat_template", None):
+    # Prefer the model's native tokenizer chat template (both Jinja AND Python overrides like `Qwen4Tokenizer`)
+    if _has_native_chat_template(tokenizer):
         try:
-            tmpl_msgs = [dict(m) for m in norm_msgs]
-            if tc_note:
-                if tmpl_msgs and tmpl_msgs[0].get("role") == "system":
-                    tmpl_msgs[0]["content"] = (tmpl_msgs[0].get("content") or "") + tc_note
-                else:
-                    tmpl_msgs.insert(0, {"role": "system", "content": tc_note.strip()})
+            tmpl_msgs = _prepare_template_messages(norm_msgs, tc_note)
             kw: Dict[str, Any] = {"tokenize": False, "add_generation_prompt": True}
             if active_tools:
                 kw["tools"] = active_tools
@@ -208,7 +290,51 @@ def format_qwen_chat_prompt(
         except Exception:
             pass
 
-    # Deterministic Qwen3/Qwen4 ChatML fallback (handles tools, tool_calls, and tool_response natively)
+    use_qwen4 = (str(protocol).lower() == "qwen4") or (
+        str(protocol).lower() == "auto" and _is_qwen4_tokenizer(tokenizer)
+    )
+
+    if use_qwen4:
+        # Zero-dep exact mirror of Qwen4's native XML ChatML protocol (`encoding_qwen4.py` / `chat_template.jinja`)
+        effort = "high" if enable_thinking else "off"
+        parts4: List[str] = []
+        lead_sys = f"Reasoning effort is set to {effort}."
+        if active_tools:
+            norm_tools = []
+            for t in active_tools:
+                if isinstance(t, dict) and t.get("type") == "function" and "function" in t:
+                    norm_tools.append(t)
+                elif isinstance(t, dict) and "function" in t:
+                    norm_tools.append({"type": "function", "function": t["function"]})
+                elif isinstance(t, dict):
+                    norm_tools.append({"type": "function", "function": t})
+            tools_json = "\n".join(json.dumps(t, ensure_ascii=False) for t in norm_tools)
+            lead_sys += _QWEN4_TOOLS_HEADER.replace("{tools_json}", tools_json)
+        if tc_note:
+            lead_sys += tc_note
+        parts4.append(f"<|im_start|>system\n{lead_sys}<|im_end|>\n")
+
+        for m in norm_msgs:
+            role = "system" if m["role"] == "developer" else m["role"]
+            if role in ("system", "user"):
+                parts4.append(f"<|im_start|>{role}\n{m['content']}<|im_end|>\n")
+            elif role == "tool":
+                parts4.append(f"<|im_start|>tool\n{m['content']}\n<|im_end|>\n")
+            elif role == "assistant":
+                content_s = m["content"].strip()
+                tcs = m.get("tool_calls") or []
+                tc_str = "".join(
+                    _format_qwen4_xml_tool_call(*_normalize_tool_call_obj(tc)[:2])
+                    for tc in tcs
+                )
+                parts4.append(f"<|im_start|>assistant\n<think></think>{content_s}{tc_str}<|im_end|>\n")
+            else:
+                parts4.append(f"<|im_start|>{role}\n{m['content']}<|im_end|>\n")
+
+        parts4.append("<|im_start|>assistant\n<think>" + ("" if enable_thinking else "</think>"))
+        return "".join(parts4)
+
+    # Deterministic Qwen3 ChatML fallback (handles tools, tool_calls, and tool_response natively)
     parts: List[str] = []
     sys_content = ""
     start_idx = 0
@@ -255,6 +381,87 @@ def format_qwen_chat_prompt(
 
     parts.append("<|im_start|>assistant\n" + (no_think_suffix if not enable_thinking else ""))
     return "".join(parts)
+
+
+def encode_qwen_chat_prompt_ids(
+    messages: Sequence[Dict[str, Any]],
+    *,
+    tools: Optional[Sequence[Dict[str, Any]]] = None,
+    tool_choice: Any = None,
+    tokenizer: Any = None,
+    enable_thinking: bool = True,
+    protocol: str = "auto",
+) -> Tuple[List[int], bool]:
+    """Encode Qwen3/Qwen4 chat prompt to token IDs + `prompt_ends_in_think` flag.
+
+    Prefers native segmented `tokenizer.apply_chat_template(..., tokenize=True)` (so user/tool
+    data segments cannot inject control tokens on `Qwen4Tokenizer`), falling back cleanly to
+    `format_qwen_chat_prompt()` + `tokenizer.encode()`.
+    """
+    norm_msgs = normalize_openai_messages(messages)
+    active_tools = list(tools) if (isinstance(tools, (list, tuple)) and tools and tool_choice != "none") else None
+    tc_note = _tool_choice_instruction(tool_choice)
+
+    think_open_id: Optional[int] = None
+    if tokenizer is not None:
+        try:
+            conv = getattr(tokenizer, "convert_tokens_to_ids", None)
+            if callable(conv):
+                tid = conv(_OPEN_THINK)
+                if isinstance(tid, int) and tid >= 0:
+                    think_open_id = tid
+        except Exception:
+            pass
+        if think_open_id is None and _is_qwen4_tokenizer(tokenizer):
+            think_open_id = 248068
+
+    if _has_native_chat_template(tokenizer):
+        try:
+            tmpl_msgs = _prepare_template_messages(norm_msgs, tc_note)
+            kw: Dict[str, Any] = {"tokenize": True, "add_generation_prompt": True}
+            if active_tools:
+                kw["tools"] = active_tools
+            try:
+                enc = tokenizer.apply_chat_template(tmpl_msgs, enable_thinking=bool(enable_thinking), **kw)
+            except TypeError:
+                enc = tokenizer.apply_chat_template(tmpl_msgs, **kw)
+            raw_ids: Any = enc["input_ids"] if isinstance(enc, dict) and "input_ids" in enc else enc
+            if hasattr(raw_ids, "tolist"):
+                raw_ids = raw_ids.tolist()
+            if isinstance(raw_ids, list) and raw_ids and isinstance(raw_ids[0], list):
+                raw_ids = raw_ids[0]
+            if isinstance(raw_ids, list) and raw_ids and all(isinstance(x, int) for x in raw_ids):
+                ids = [int(x) for x in raw_ids]
+                ends_in_think = bool(enable_thinking and think_open_id is not None and ids[-1] == think_open_id)
+                return ids, ends_in_think
+        except Exception:
+            pass
+
+    prompt = format_qwen_chat_prompt(
+        messages,
+        tools=tools,
+        tool_choice=tool_choice,
+        tokenizer=tokenizer,
+        enable_thinking=enable_thinking,
+        protocol=protocol,
+    )
+    ends_in_think = bool(enable_thinking and prompt.endswith(_OPEN_THINK))
+    if tokenizer is None:
+        return [], ends_in_think
+    try:
+        out = tokenizer(prompt, add_special_tokens=False)
+        raw_ids = out["input_ids"] if isinstance(out, dict) else out.input_ids
+    except TypeError:
+        out = tokenizer(prompt)
+        raw_ids = out["input_ids"] if isinstance(out, dict) else out.input_ids
+    if hasattr(raw_ids, "tolist"):
+        raw_ids = raw_ids.tolist()
+    if isinstance(raw_ids, list) and raw_ids and isinstance(raw_ids[0], list):
+        raw_ids = raw_ids[0]
+    ids = [int(x) for x in raw_ids]
+    if not ends_in_think and enable_thinking and think_open_id is not None and ids and ids[-1] == think_open_id:
+        ends_in_think = True
+    return ids, ends_in_think
 
 
 def parse_single_tool_call_body(body: str) -> Optional[Dict[str, Any]]:
@@ -396,11 +603,21 @@ def parse_mistral_tool_calls_body(body: str) -> List[Dict[str, Any]]:
 class IncrementalToolThinkParser:
     """Low-latency streaming state machine splitting `<think>`/`[THINK]` and `<tool_call>`/`[TOOL_CALLS]`."""
 
-    def __init__(self, stop_sequences: Optional[Sequence[str]] = None, *, parse_tools: bool = True):
-        self._state = "TEXT"  # "TEXT" | "THINK" | "TOOL" | "MISTRAL_TOOL"
+    def __init__(
+        self,
+        stop_sequences: Optional[Sequence[str]] = None,
+        *,
+        parse_tools: bool = True,
+        initial_state: str = "TEXT",
+    ):
+        init_s = str(initial_state or "TEXT").upper()
+        if init_s not in ("TEXT", "THINK"):
+            init_s = "TEXT"
+        self._state = init_s  # "TEXT" | "THINK" | "TOOL" | "MISTRAL_TOOL"
         self._buf = ""
         self._tool_buf = ""
         self._think_close_tag = _CLOSE_THINK
+        self._strip_leading_open_think = init_s == "THINK"
         self._parse_tools = bool(parse_tools)
         self._stops = [str(s) for s in (stop_sequences or []) if s]
         self._max_stop_len = max((len(s) for s in self._stops), default=0)
@@ -484,6 +701,15 @@ class IncrementalToolThinkParser:
                 break
 
             if self._state == "THINK":
+                if self._strip_leading_open_think:
+                    # Guard against a model redundantly emitting `<think>` right after a prompt-prefilled `<think>`
+                    if self._buf.startswith(_OPEN_THINK):
+                        self._buf = self._buf[len(_OPEN_THINK) :]
+                        self._strip_leading_open_think = False
+                        continue
+                    if (not final) and _OPEN_THINK.startswith(self._buf):
+                        break
+                    self._strip_leading_open_think = False
                 close_tag = self._think_close_tag
                 i_close = self._buf.find(close_tag)
                 if i_close != -1:
@@ -631,9 +857,12 @@ def parse_assistant_output(
     stop_sequences: Optional[Sequence[str]] = None,
     id_prefix: str = "call_",
     parse_tools: bool = True,
+    initial_state: str = "TEXT",
 ) -> Dict[str, Any]:
     """Parse complete model output into `{thinking, text, tool_calls}` for non-streaming JSON responses."""
-    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    parser = IncrementalToolThinkParser(
+        stop_sequences=stop_sequences, parse_tools=parse_tools, initial_state=initial_state
+    )
     events = parser.feed(raw_text) + parser.finish()
     return _finalize_parser_events(events, stopped=parser.stopped, id_prefix=id_prefix)
 
@@ -644,9 +873,12 @@ def parse_assistant_stream(
     stop_sequences: Optional[Sequence[str]] = None,
     id_prefix: str = "call_",
     parse_tools: bool = True,
+    initial_state: str = "TEXT",
 ) -> Tuple[Dict[str, Any], int, bool, Optional[str]]:
     """Consume `chunks` with early-exit on `stop_sequences`, returning `(parsed, c_toks, stopped, stop_sequence)`."""
-    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    parser = IncrementalToolThinkParser(
+        stop_sequences=stop_sequences, parse_tools=parse_tools, initial_state=initial_state
+    )
     events: List[Tuple[str, Any]] = []
     c_toks = 0
     for chunk in chunks:
@@ -671,11 +903,14 @@ def stream_openai_sse(
     include_usage: bool = True,
     max_tokens: Optional[int] = None,
     finish_reason_fn: Optional[Any] = None,
+    initial_state: str = "TEXT",
 ) -> Iterator[bytes]:
     """Stream model text chunks as OpenAI `/v1/chat/completions` SSE with `reasoning_content` + optional `tool_calls`."""
     cid = completion_id or f"chatcmpl-{uuid.uuid4().hex[:16]}"
     created = int(time.time())
-    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    parser = IncrementalToolThinkParser(
+        stop_sequences=stop_sequences, parse_tools=parse_tools, initial_state=initial_state
+    )
     sent_role = False
     sent_text = False
     tc_idx = 0
@@ -817,6 +1052,7 @@ def stream_anthropic_sse(
     parse_tools: bool = True,
     max_tokens: Optional[int] = None,
     finish_reason_fn: Optional[Any] = None,
+    initial_state: str = "TEXT",
 ) -> Iterator[bytes]:
     """Stream model text chunks as Anthropic `/v1/messages` SSE (`thinking`, `text`, and optional `tool_use` blocks)."""
     mid = msg_id or f"msg_{uuid.uuid4().hex[:16]}"
@@ -841,7 +1077,9 @@ def stream_anthropic_sse(
         },
     )
 
-    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    parser = IncrementalToolThinkParser(
+        stop_sequences=stop_sequences, parse_tools=parse_tools, initial_state=initial_state
+    )
     open_block_type: Optional[str] = None  # None | "thinking" | "text"
     block_idx = 0
     out_toks = 0

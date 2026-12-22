@@ -86,6 +86,7 @@ def _stream_text_as_openai_sse(
     prompt_tokens: Optional[int] = None,
     include_usage: bool = True,
     finish_reason_fn: Optional[Any] = None,
+    initial_state: str = "TEXT",
 ) -> Iterable[bytes]:
     yield from stream_openai_sse(
         chunks,
@@ -96,6 +97,7 @@ def _stream_text_as_openai_sse(
         prompt_tokens=prompt_tokens,
         include_usage=include_usage,
         finish_reason_fn=finish_reason_fn,
+        initial_state=initial_state,
     )
 
 
@@ -898,6 +900,14 @@ def make_invram_run_server(
                             return "length"
                         return "stop"
 
+                    init_parser_state = (
+                        "THINK"
+                        if (
+                            state._native_runtime is not None
+                            and bool(getattr(state._native_runtime, "_last_prompt_prefilled_think", False))
+                        )
+                        else "TEXT"
+                    )
                     prefix_hdr = (
                         getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
                         if state._native_runtime is not None
@@ -923,6 +933,7 @@ def make_invram_run_server(
                                 prompt_tokens=p_toks,
                                 include_usage=inc_usage,
                                 finish_reason_fn=_resolve_finish_reason,
+                                initial_state=init_parser_state,
                             ):
                                 self.wfile.write(ev)
                                 self.wfile.flush()
@@ -943,7 +954,11 @@ def make_invram_run_server(
                         return
                     try:
                         parsed, c_toks, stopped_oai, _ = parse_assistant_stream(
-                            chunks, stop_sequences=stops, id_prefix="call_", parse_tools=allow_tools
+                            chunks,
+                            stop_sequences=stops,
+                            id_prefix="call_",
+                            parse_tools=allow_tools,
+                            initial_state=init_parser_state,
                         )
                     except Exception as exc:
                         self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
@@ -984,16 +999,16 @@ def make_invram_run_server(
                 oai_req = anthropic_to_openai_request(req, default_model=state.model_name)
                 msgs = oai_req.get("messages") or []
                 if state._native_runtime is not None and getattr(state._native_runtime, "tok", None) is not None:
-                    from invram_run.tool_parser import format_qwen_chat_prompt, resolve_enable_thinking
+                    from invram_run.tool_parser import encode_qwen_chat_prompt_ids, resolve_enable_thinking
 
-                    prompt_s = format_qwen_chat_prompt(
+                    p_ids, _ = encode_qwen_chat_prompt_ids(
                         msgs,
                         tools=oai_req.get("tools"),
                         tool_choice=oai_req.get("tool_choice"),
                         tokenizer=state._native_runtime.tok,
                         enable_thinking=resolve_enable_thinking(req, default=state.enable_thinking),
                     )
-                    n_toks = int(state._native_runtime.tok(prompt_s, return_tensors="pt").input_ids.shape[1])
+                    n_toks = max(1, len(p_ids))
                 else:
                     n_toks = max(1, len(_simple_prompt_tokens(msgs)) // 4)
                 self._send_json(200, {"input_tokens": n_toks})
@@ -1067,6 +1082,14 @@ def make_invram_run_server(
                             return "length"
                         return "stop"
 
+                    init_parser_state_a = (
+                        "THINK"
+                        if (
+                            state._native_runtime is not None
+                            and bool(getattr(state._native_runtime, "_last_prompt_prefilled_think", False))
+                        )
+                        else "TEXT"
+                    )
                     prefix_hdr = (
                         getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
                         if state._native_runtime is not None
@@ -1091,6 +1114,7 @@ def make_invram_run_server(
                                 parse_tools=allow_tools,
                                 max_tokens=exp_max_a or None,
                                 finish_reason_fn=_resolve_finish_reason_a,
+                                initial_state=init_parser_state_a,
                             ):
                                 self.wfile.write(ev)
                                 self.wfile.flush()
@@ -1112,7 +1136,11 @@ def make_invram_run_server(
 
                     try:
                         parsed, c_toks, stopped_a, stop_seq_a = parse_assistant_stream(
-                            chunks, stop_sequences=stops, id_prefix="toolu_", parse_tools=allow_tools
+                            chunks,
+                            stop_sequences=stops,
+                            id_prefix="toolu_",
+                            parse_tools=allow_tools,
+                            initial_state=init_parser_state_a,
                         )
                     except Exception as exc:
                         self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
