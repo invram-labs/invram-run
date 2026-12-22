@@ -28,7 +28,10 @@ _MISTRAL_OPEN_TOOL = "[TOOL_CALLS]"
 _MISTRAL_ARGS_TAG = "[ARGS]"
 
 _XML_FUNC_RE = re.compile(r"<function\s*=\s*([^>\s]+)\s*>(.*?)</function>", re.DOTALL | re.IGNORECASE)
+_XML_FUNC_UNCLOSED_RE = re.compile(r"<function\s*=\s*([^>\s]+)\s*>(.*)", re.DOTALL | re.IGNORECASE)
 _XML_PARAM_RE = re.compile(r"<parameter\s*=\s*([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL | re.IGNORECASE)
+_XML_PARAM_OPEN_RE = re.compile(r"<parameter\s*=", re.IGNORECASE)
+_XML_FUNC_MALFORMED_CLOSE_RE = re.compile(r"<function\s*>", re.IGNORECASE)
 
 _QWEN_TOOLS_HEADER = (
     "\n\n# Tools\n\n"
@@ -262,41 +265,57 @@ def parse_single_tool_call_body(body: str) -> Optional[Dict[str, Any]]:
 
     # Format A: JSON object `{"name": "...", "arguments": {...}}`
     if s.startswith("{") or '"name"' in s:
-        cand = s
-        if not cand.startswith("{"):
-            i0, i1 = cand.find("{"), cand.rfind("}")
-            if 0 <= i0 < i1:
-                cand = cand[i0 : i1 + 1]
-        try:
-            obj = json.loads(cand)
-            if isinstance(obj, dict) and obj.get("name"):
-                name = str(obj["name"]).strip()
-                raw_args = obj.get("arguments", obj.get("parameters", {}))
-                if isinstance(raw_args, str):
-                    try:
-                        parsed_a = json.loads(raw_args)
-                        args_dict = parsed_a if isinstance(parsed_a, dict) else {"raw": raw_args}
-                    except Exception:
-                        args_dict = {"raw": raw_args}
-                elif isinstance(raw_args, dict):
-                    args_dict = raw_args
-                else:
-                    args_dict = {}
-                return {
-                    "name": name,
-                    "arguments": args_dict,
-                    "arguments_json": json.dumps(args_dict, ensure_ascii=False),
-                }
-        except Exception:
-            pass
+        i0 = s.find("{")
+        if i0 != -1:
+            try:
+                obj, _ = json.JSONDecoder().raw_decode(s, i0)
+                if isinstance(obj, dict) and obj.get("name"):
+                    name = str(obj["name"]).strip()
+                    raw_args = obj.get("arguments", obj.get("parameters", {}))
+                    if isinstance(raw_args, str):
+                        try:
+                            parsed_a = json.loads(raw_args)
+                            args_dict = parsed_a if isinstance(parsed_a, dict) else {"raw": raw_args}
+                        except Exception:
+                            args_dict = {"raw": raw_args}
+                    elif isinstance(raw_args, dict):
+                        args_dict = raw_args
+                    else:
+                        args_dict = {}
+                    return {
+                        "name": name,
+                        "arguments": args_dict,
+                        "arguments_json": json.dumps(args_dict, ensure_ascii=False),
+                    }
+            except Exception:
+                pass
 
     # Format B: Qwen3.5/Qwen4 XML `<function=NAME><parameter=K>V</parameter></function>`
+    # Also supports low-risk fallback when `</function>` dropped its slash (e.g. `<function>` or EOF)
+    # provided there is no unclosed `<parameter=...>` tag.
     m_fn = _XML_FUNC_RE.search(s)
+    xml_name = ""
+    xml_inner = ""
     if m_fn is not None:
-        name = m_fn.group(1).strip().strip("\"'")
-        inner = m_fn.group(2)
+        xml_name = m_fn.group(1).strip().strip("\"'")
+        xml_inner = m_fn.group(2)
+    else:
+        m_fn_open = _XML_FUNC_UNCLOSED_RE.search(s)
+        if m_fn_open is not None:
+            cand_name = m_fn_open.group(1).strip().strip("\"'")
+            cand_inner = m_fn_open.group(2)
+            param_matches = list(_XML_PARAM_RE.finditer(cand_inner))
+            tail_after_params = cand_inner[param_matches[-1].end() :] if param_matches else cand_inner
+            has_unclosed_param = _XML_PARAM_OPEN_RE.search(tail_after_params) is not None
+            if cand_name and not has_unclosed_param and (
+                param_matches or _XML_FUNC_MALFORMED_CLOSE_RE.search(cand_inner) is not None
+            ):
+                xml_name = cand_name
+                xml_inner = cand_inner
+
+    if xml_name:
         args_dict: Dict[str, Any] = {}
-        for pm in _XML_PARAM_RE.finditer(inner):
+        for pm in _XML_PARAM_RE.finditer(xml_inner):
             pk = pm.group(1).strip().strip("\"'")
             pv_raw = pm.group(2)
             # Trim single leading/trailing newline that Qwen XML templates emit around parameter values
@@ -314,12 +333,11 @@ def parse_single_tool_call_body(body: str) -> Optional[Dict[str, Any]]:
                 except Exception:
                     pass
             args_dict[pk] = pv_raw
-        if name:
-            return {
-                "name": name,
-                "arguments": args_dict,
-                "arguments_json": json.dumps(args_dict, ensure_ascii=False),
-            }
+        return {
+            "name": xml_name,
+            "arguments": args_dict,
+            "arguments_json": json.dumps(args_dict, ensure_ascii=False),
+        }
 
     return None
 
@@ -387,6 +405,7 @@ class IncrementalToolThinkParser:
         self._stops = [str(s) for s in (stop_sequences or []) if s]
         self._max_stop_len = max((len(s) for s in self._stops), default=0)
         self.stopped = False
+        self.stop_sequence: Optional[str] = None
 
     def feed(self, chunk: str) -> List[Tuple[str, Any]]:
         if not chunk or self.stopped:
@@ -397,13 +416,16 @@ class IncrementalToolThinkParser:
         # Stop-sequence check across state buffer
         if self._stops:
             earliest_idx = -1
+            matched_stop: Optional[str] = None
             for s in self._stops:
                 idx = self._buf.find(s)
                 if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
                     earliest_idx = idx
+                    matched_stop = s
             if earliest_idx != -1:
                 self._buf = self._buf[:earliest_idx]
                 self.stopped = True
+                self.stop_sequence = matched_stop
                 events.extend(self._drain(final=True))
                 return events
 
@@ -485,21 +507,39 @@ class IncrementalToolThinkParser:
                 break
 
             if self._state == "MISTRAL_TOOL":
-                self._tool_buf += self._buf
-                self._buf = ""
                 if final:
-                    parsed_list = parse_mistral_tool_calls_body(self._tool_buf)
-                    if parsed_list:
-                        for tc in parsed_list:
-                            events.append(("tool_call", tc))
-                    elif self._tool_buf:
-                        events.append(("text_delta", f"{_MISTRAL_OPEN_TOOL}{self._tool_buf}"))
-                    self._tool_buf = ""
-                    self._state = "TEXT"
+                    self._tool_buf += self._buf
+                    self._buf = ""
+                    break
+                hold = _partial_tag_suffix_len(self._buf, tuple(self._stops)) if self._stops else 0
+                move_n = len(self._buf) - hold
+                if move_n > 0:
+                    self._tool_buf += self._buf[:move_n]
+                    self._buf = self._buf[move_n:]
                 break
 
             if self._state == "TOOL":
                 i_close = self._buf.find(_CLOSE_TOOL)
+                i_open = self._buf.find(_OPEN_TOOL)
+                if i_open != -1 and (i_close == -1 or i_open < i_close):
+                    cand = self._tool_buf + self._buf[:i_open]
+                    if not cand.strip():
+                        # Discard redundant doubled `<tool_call>` open tag
+                        self._tool_buf = ""
+                        self._buf = self._buf[i_open + len(_OPEN_TOOL) :]
+                        continue
+                    parsed = parse_single_tool_call_body(cand)
+                    if parsed is not None:
+                        # Recover malformed closing tag (`<tool_call>` missing `/`) after a complete call
+                        events.append(("tool_call", parsed))
+                        self._tool_buf = ""
+                        self._buf = self._buf[i_open + len(_OPEN_TOOL) :]
+                        self._state = "TEXT"
+                        continue
+                    # Literal `<tool_call>` inside a JSON string or XML parameter value: absorb & keep scanning
+                    self._tool_buf += self._buf[: i_open + len(_OPEN_TOOL)]
+                    self._buf = self._buf[i_open + len(_OPEN_TOOL) :]
+                    continue
                 if i_close != -1:
                     self._tool_buf += self._buf[:i_close]
                     self._buf = self._buf[i_close + len(_CLOSE_TOOL) :]
@@ -515,52 +555,49 @@ class IncrementalToolThinkParser:
                 if final:
                     self._tool_buf += self._buf
                     self._buf = ""
-                    parsed = parse_single_tool_call_body(self._tool_buf)
-                    if parsed is not None:
-                        events.append(("tool_call", parsed))
-                    elif self._tool_buf:
-                        events.append(("text_delta", f"{_OPEN_TOOL}{self._tool_buf}"))
-                    self._tool_buf = ""
-                    self._state = "TEXT"
                     break
-                hold = _partial_tag_suffix_len(self._buf, (_CLOSE_TOOL,))
+                hold = max(
+                    _partial_tag_suffix_len(self._buf, (_CLOSE_TOOL, _OPEN_TOOL)),
+                    _partial_tag_suffix_len(self._buf, tuple(self._stops)) if self._stops else 0,
+                )
                 move_n = len(self._buf) - hold
                 if move_n > 0:
                     self._tool_buf += self._buf[:move_n]
                     self._buf = self._buf[move_n:]
                 break
 
-        if final and self._state == "MISTRAL_TOOL" and self._tool_buf:
-            parsed_list = parse_mistral_tool_calls_body(self._tool_buf)
-            if parsed_list:
-                for tc in parsed_list:
-                    events.append(("tool_call", tc))
-            else:
-                events.append(("text_delta", f"{_MISTRAL_OPEN_TOOL}{self._tool_buf}"))
-            self._tool_buf = ""
-            self._state = "TEXT"
-        elif final and self._state == "TOOL" and self._tool_buf:
-            parsed = parse_single_tool_call_body(self._tool_buf)
-            if parsed is not None:
-                events.append(("tool_call", parsed))
-            else:
-                events.append(("text_delta", f"{_OPEN_TOOL}{self._tool_buf}"))
+        if final and not self.stopped:
+            if self._state == "MISTRAL_TOOL" and self._tool_buf:
+                parsed_list = parse_mistral_tool_calls_body(self._tool_buf)
+                if parsed_list:
+                    for tc in parsed_list:
+                        events.append(("tool_call", tc))
+                else:
+                    events.append(("text_delta", f"{_MISTRAL_OPEN_TOOL}{self._tool_buf}"))
+                self._tool_buf = ""
+                self._state = "TEXT"
+            elif self._state == "TOOL" and self._tool_buf:
+                parsed = parse_single_tool_call_body(self._tool_buf)
+                if parsed is not None:
+                    events.append(("tool_call", parsed))
+                else:
+                    events.append(("text_delta", f"{_OPEN_TOOL}{self._tool_buf}"))
+                self._tool_buf = ""
+                self._state = "TEXT"
+        elif final and self.stopped and self._state in ("TOOL", "MISTRAL_TOOL"):
+            # Explicit stop sequence must NOT flush an unclosed pending tool call
             self._tool_buf = ""
             self._state = "TEXT"
 
         return events
 
 
-def parse_assistant_output(
-    raw_text: str,
+def _finalize_parser_events(
+    events: Sequence[Tuple[str, Any]],
     *,
-    stop_sequences: Optional[Sequence[str]] = None,
+    stopped: bool,
     id_prefix: str = "call_",
-    parse_tools: bool = True,
 ) -> Dict[str, Any]:
-    """Parse complete model output into `{thinking, text, tool_calls}` for non-streaming JSON responses."""
-    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
-    events = parser.feed(raw_text) + parser.finish()
     think_parts: List[str] = []
     text_parts: List[str] = []
     tool_calls: List[Dict[str, Any]] = []
@@ -576,7 +613,7 @@ def parse_assistant_output(
     raw_text_out = "".join(text_parts).strip("\r\n")
     if not raw_text_out.strip():
         text_out = ""
-    elif parser.stopped:
+    elif stopped:
         text_out = raw_text_out.strip()
     else:
         text_out = raw_text_out
@@ -586,6 +623,42 @@ def parse_assistant_output(
         "text": text_out,
         "tool_calls": tool_calls,
     }
+
+
+def parse_assistant_output(
+    raw_text: str,
+    *,
+    stop_sequences: Optional[Sequence[str]] = None,
+    id_prefix: str = "call_",
+    parse_tools: bool = True,
+) -> Dict[str, Any]:
+    """Parse complete model output into `{thinking, text, tool_calls}` for non-streaming JSON responses."""
+    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    events = parser.feed(raw_text) + parser.finish()
+    return _finalize_parser_events(events, stopped=parser.stopped, id_prefix=id_prefix)
+
+
+def parse_assistant_stream(
+    chunks: Iterable[str],
+    *,
+    stop_sequences: Optional[Sequence[str]] = None,
+    id_prefix: str = "call_",
+    parse_tools: bool = True,
+) -> Tuple[Dict[str, Any], int, bool, Optional[str]]:
+    """Consume `chunks` with early-exit on `stop_sequences`, returning `(parsed, c_toks, stopped, stop_sequence)`."""
+    parser = IncrementalToolThinkParser(stop_sequences=stop_sequences, parse_tools=parse_tools)
+    events: List[Tuple[str, Any]] = []
+    c_toks = 0
+    for chunk in chunks:
+        if not chunk:
+            continue
+        c_toks += 1
+        events.extend(parser.feed(chunk))
+        if parser.stopped:
+            break
+    events.extend(parser.finish())
+    parsed = _finalize_parser_events(events, stopped=parser.stopped, id_prefix=id_prefix)
+    return parsed, c_toks, parser.stopped, parser.stop_sequence
 
 
 def stream_openai_sse(
@@ -695,13 +768,14 @@ def stream_openai_sse(
     yield from _emit_events(parser.finish())
 
     hit_length = False
-    if callable(finish_reason_fn):
-        try:
-            hit_length = finish_reason_fn(c_toks) == "length"
-        except Exception:
-            hit_length = False
-    elif max_tokens is not None and int(max_tokens) > 0 and c_toks >= int(max_tokens) and not parser.stopped:
-        hit_length = True
+    if not parser.stopped:
+        if callable(finish_reason_fn):
+            try:
+                hit_length = finish_reason_fn(c_toks) == "length"
+            except Exception:
+                hit_length = False
+        elif max_tokens is not None and int(max_tokens) > 0 and c_toks >= int(max_tokens):
+            hit_length = True
     finish_reason = "tool_calls" if tc_idx > 0 else ("length" if hit_length else "stop")
     end_ev = {
         "id": cid,
@@ -741,6 +815,8 @@ def stream_anthropic_sse(
     msg_id: Optional[str] = None,
     stop_sequences: Optional[Sequence[str]] = None,
     parse_tools: bool = True,
+    max_tokens: Optional[int] = None,
+    finish_reason_fn: Optional[Any] = None,
 ) -> Iterator[bytes]:
     """Stream model text chunks as Anthropic `/v1/messages` SSE (`thinking`, `text`, and optional `tool_use` blocks)."""
     mid = msg_id or f"msg_{uuid.uuid4().hex[:16]}"
@@ -854,12 +930,34 @@ def stream_anthropic_sse(
         )
         yield _fmt_anth_sse("content_block_stop", {"type": "content_block_stop", "index": 0})
 
-    stop_reason = "tool_use" if tool_count > 0 else "end_turn"
+    hit_length = False
+    if not parser.stopped:
+        if callable(finish_reason_fn):
+            try:
+                hit_length = finish_reason_fn(out_toks) == "length"
+            except Exception:
+                hit_length = False
+        elif max_tokens is not None and int(max_tokens) > 0 and out_toks >= int(max_tokens):
+            hit_length = True
+
+    if tool_count > 0:
+        stop_reason = "tool_use"
+        stop_seq_out = None
+    elif parser.stopped:
+        stop_reason = "stop_sequence"
+        stop_seq_out = parser.stop_sequence
+    elif hit_length:
+        stop_reason = "max_tokens"
+        stop_seq_out = None
+    else:
+        stop_reason = "end_turn"
+        stop_seq_out = None
+
     yield _fmt_anth_sse(
         "message_delta",
         {
             "type": "message_delta",
-            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+            "delta": {"stop_reason": stop_reason, "stop_sequence": stop_seq_out},
             "usage": {"output_tokens": out_toks},
         },
     )

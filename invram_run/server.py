@@ -54,6 +54,7 @@ from invram_run import __version__ as INVRAM_RUN_VERSION
 from invram_run.tool_parser import (
     flatten_message_content,
     parse_assistant_output,
+    parse_assistant_stream,
     stream_anthropic_sse,
     stream_openai_sse,
 )
@@ -941,7 +942,9 @@ def make_invram_run_server(
                         self.close_connection = True
                         return
                     try:
-                        emitted = list(chunks)
+                        parsed, c_toks, stopped_oai, _ = parse_assistant_stream(
+                            chunks, stop_sequences=stops, id_prefix="call_", parse_tools=allow_tools
+                        )
                     except Exception as exc:
                         self._send_json(500, {"error": {"type": type(exc).__name__, "message": str(exc)}})
                         return
@@ -951,11 +954,7 @@ def make_invram_run_server(
                                 chunks.close()  # type: ignore[attr-defined]
                             except Exception:
                                 pass
-                c_toks = len(emitted)
-                parsed = parse_assistant_output(
-                    "".join(emitted), stop_sequences=stops, id_prefix="call_", parse_tools=allow_tools
-                )
-                hit_len = _resolve_finish_reason(c_toks) == "length"
+                hit_len = (not stopped_oai) and (_resolve_finish_reason(c_toks) == "length")
                 oai_msg, finish_reason = _build_openai_assistant_message(parsed, hit_length=hit_len)
                 self._send_json(
                     200,
@@ -1054,6 +1053,20 @@ def make_invram_run_server(
                     except Exception as exc:
                         self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
                         return
+                    exp_max_a = int(oai_req.get("max_tokens") or 0)
+
+                    def _resolve_finish_reason_a(emitted_count: int) -> str:
+                        rt_fr_a = (
+                            getattr(state._native_runtime, "_last_finish_reason", None)
+                            if state._native_runtime is not None
+                            else None
+                        )
+                        if rt_fr_a in ("length", "stop"):
+                            return str(rt_fr_a)
+                        if exp_max_a > 0 and emitted_count >= exp_max_a:
+                            return "length"
+                        return "stop"
+
                     prefix_hdr = (
                         getattr(state._native_runtime, "last_prefix_hit_tokens", matched)
                         if state._native_runtime is not None
@@ -1076,6 +1089,8 @@ def make_invram_run_server(
                                 cache_read_input_tokens=prefix_hdr if state._native_runtime is not None else 0,
                                 stop_sequences=stops,
                                 parse_tools=allow_tools,
+                                max_tokens=exp_max_a or None,
+                                finish_reason_fn=_resolve_finish_reason_a,
                             ):
                                 self.wfile.write(ev)
                                 self.wfile.flush()
@@ -1096,7 +1111,9 @@ def make_invram_run_server(
                         return
 
                     try:
-                        emitted = list(chunks)
+                        parsed, c_toks, stopped_a, stop_seq_a = parse_assistant_stream(
+                            chunks, stop_sequences=stops, id_prefix="toolu_", parse_tools=allow_tools
+                        )
                     except Exception as exc:
                         self._send_json(500, {"type": "error", "error": {"type": type(exc).__name__, "message": str(exc)}})
                         return
@@ -1106,17 +1123,7 @@ def make_invram_run_server(
                                 chunks.close()  # type: ignore[attr-defined]
                             except Exception:
                                 pass
-                c_toks = len(emitted)
-                parsed = parse_assistant_output(
-                    "".join(emitted), stop_sequences=stops, id_prefix="toolu_", parse_tools=allow_tools
-                )
-                rt_fr_a = (
-                    getattr(state._native_runtime, "_last_finish_reason", None)
-                    if state._native_runtime is not None
-                    else None
-                )
-                exp_max_a = oai_req.get("max_tokens") if oai_req.get("max_tokens") is not None else 0
-                hit_len_a = (rt_fr_a == "length") or (rt_fr_a is None and int(exp_max_a or 0) > 0 and c_toks >= int(exp_max_a))
+                hit_len_a = (not stopped_a) and (_resolve_finish_reason_a(c_toks) == "length")
                 oai_msg, finish_reason = _build_openai_assistant_message(parsed, hit_length=hit_len_a)
                 oai_resp = {
                     "id": f"chatcmpl-{uuid.uuid4().hex[:16]}",
@@ -1124,7 +1131,11 @@ def make_invram_run_server(
                     "choices": [{"index": 0, "message": oai_msg, "finish_reason": finish_reason}],
                     "usage": {"prompt_tokens": p_toks, "completion_tokens": c_toks},
                 }
-                self._send_json(200, openai_to_anthropic_response(oai_resp, requested_model=model_id))
+                anth_resp = openai_to_anthropic_response(oai_resp, requested_model=model_id)
+                if stopped_a and not parsed["tool_calls"]:
+                    anth_resp["stop_reason"] = "stop_sequence"
+                    anth_resp["stop_sequence"] = stop_seq_a
+                self._send_json(200, anth_resp)
                 return
 
             if self.path == "/v1/invram/park":
