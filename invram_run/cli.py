@@ -1,6 +1,6 @@
 # Copyright (C) 2026 InVRAM Labs / Christopher J. H. Christensen.
 # Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant; see LICENSE).
-"""`invram-run` CLI entrypoint (`setup`, `doctor`, `serve`, `inspect`, `update`)."""
+"""`invram-run` CLI entrypoint (`setup`, `launch`, `doctor`, `serve`, `inspect`, `update`)."""
 from __future__ import annotations
 
 import os
@@ -24,6 +24,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from invram_run import __version__ as INVRAM_RUN_VERSION
 from invram_run.doctor import doctor_main, run_doctor
+from invram_run.launcher import get_profile_path, install_desktop_launcher, run_launch_command
+from invram_run.setup_wizard import (
+    prompt_quickstart_or_customize,
+    render_compact_setup_header,
+    select_model_interactive,
+)
 from invram_run.tui import (
     HAS_RICH,
     get_console,
@@ -55,55 +61,75 @@ MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
     {
         "id": "qwen4-8gb",
         "repo": QWEN4_8GB_HF_REPO,
+        "short_name": "Qwen4-35B-A3B (8 GB)",
+        "vram_short": "8.0 GB",
+        "download_short": "9.3 GB",
+        "context_short": "1M ctx",
         "label": "Qwen4-35B-A3B Gauss8D 8 GB 1M (7.98 GiB VRAM, 9.26 GB download)",
         "vram_band": "8-12 GB GPUs",
         "min_vram_gb": 7.5,
         "needs_tag": "Needs 8 GB+",
-        "summary": "108.4 tok/s JSON / 96.2 Code on RTX 3060, 0 MB Engram, 1M ctx via host CPU RAM KV",
+        "summary": "Fast coding & JSON (108 tok/s on RTX 3060), single file, 1M context via host RAM KV",
         "base_disk_gb": 9.5,
         "single_edition_no_engram": True,
     },
     {
         "id": "qwen4-12gb",
         "repo": DEFAULT_HF_REPO,
+        "short_name": "Qwen4-35B-A3B (12 GB)",
+        "vram_short": "10.8 GB",
+        "download_short": "12.0 GB",
+        "context_short": "1M ctx",
         "label": "Qwen4-35B-A3B Gauss8D 12 GB 1M (10.76 GiB VRAM, 12.0 GB + optional 10.6 GB Engram)",
         "vram_band": "12-80 GB GPUs",
         "min_vram_gb": 11.2,
         "needs_tag": "Needs 12 GB+",
-        "summary": "50/50 strict AgentSmoke-50, 58.1% GPQA-Diamond, 1M context",
+        "summary": "50/50 strict coding agent, 58.1% GPQA-Diamond, 1M context + optional CPU knowledge pack",
         "base_disk_gb": 12.2,
         "single_edition_no_engram": False,
     },
     {
         "id": "qwen4-27b-12gb",
         "repo": QWEN4_27B_12GB_HF_REPO,
+        "short_name": "Qwen4-27B Dense (12 GB)",
+        "vram_short": "11.2 GB",
+        "download_short": "13.9 GB",
+        "context_short": "1M ctx",
         "label": "Qwen4-27B-Dense Gauss8D 12 GB 1M (11.15 GiB VRAM, 13.9 GB single .g8d)",
         "vram_band": "12-80 GB GPUs",
         "min_vram_gb": 11.2,
         "needs_tag": "Needs 12 GB+",
-        "summary": "27B Dense + 1M context + MTP, 100% HumanEval-32, 45/50 strict AgentSmoke-50",
+        "summary": "Dense 27B coding & reasoning + 1M context + lossless MTP, 100% HumanEval-32",
         "base_disk_gb": 14.2,
         "single_edition_no_engram": True,
     },
     {
         "id": "muse-glimmer-12gb",
         "repo": MUSE_GLIMMER_12GB_HF_REPO,
+        "short_name": "Muse-Glimmer 30B (12 GB)",
+        "vram_short": "9.2 GB",
+        "download_short": "12.0 GB",
+        "context_short": "1M ctx",
         "label": "Muse-Glimmer-1.5-30B Gauss8D 12 GB 1M (9.17 GiB weights w/ DFlash-2, optional Vision/Video)",
         "vram_band": "12-80 GB GPUs",
         "min_vram_gb": 11.2,
         "needs_tag": "Needs 12 GB+",
-        "summary": "30B Dense + lossless DFlash-2 + 1M ctx in 12 GB + optional Image/Video sidecar",
+        "summary": "Dense 30B + 1M context + on-demand Image & Video vision (0 MiB idle vision VRAM)",
         "base_disk_gb": 12.0,
         "single_edition_no_engram": True,
     },
     {
         "id": "deepseek-v4.1",
         "repo": DEEPSEEK_V4_HF_REPO,
+        "short_name": "DeepSeek-V4.1 748B (96 GB)",
+        "vram_short": "91.5 GB",
+        "download_short": "91.0 GB",
+        "context_short": "1M ctx",
         "label": "DeepSeek-V4.1-Flash-1214 Max Crush 748B (91.5-94.0 GiB VRAM, ~91 GB + optional 24.3 GB Engram)",
         "vram_band": "96 GB+ GPUs (e.g. RTX PRO 6000)",
         "min_vram_gb": 90.0,
         "needs_tag": "Needs 96 GB+",
-        "summary": "FULL 1M context (895 MiB FP4 KV) + 3x MTP, 84-99.3 tok/s, 85.98% HumanEval",
+        "summary": "748B MoE frontier + full 1M context + 3x MTP (84-99 tok/s, 85.98% HumanEval)",
         "base_disk_gb": 92.0,
         "single_edition_no_engram": False,
     },
@@ -783,6 +809,8 @@ def run_setup_wizard(
     doctor_fn: Callable[[], Dict[str, Any]] = run_doctor,
     download_fn: Callable[[str, pathlib.Path, str], Dict[str, Any]] = _download_and_verify_pack,
     tree_fn: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
+    launcher_fn: Callable[..., Dict[str, Any]] = install_desktop_launcher,
+    profile_path: Optional[pathlib.Path] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Interactive + non-interactive (`--yes` / `--non-interactive`) terminal setup wizard for `invram-run`."""
     non_interactive = (
@@ -827,21 +855,19 @@ def run_setup_wizard(
     probe_dir = pathlib.Path(raw_model_dir).expanduser().resolve() if raw_model_dir else (pathlib.Path.home() / ".cache" / "invram" / "models").resolve()
     disk_gb = _free_disk_gb(probe_dir)
     ram_disp = f"{int(round(host_ram_gb))} GB" if host_ram_gb > 0 else "your"
-    vram_disp = f"{int(round(vram_gb))} GB" if vram_gb > 0 else "your"
     rec_repo = recommend_model_repo(vram_gb, host_ram_gb)
 
     def _p(msg: str = "") -> None:
         if not args.json:
             print(msg, flush=True)
 
-    render_brand_header(
-        INVRAM_RUN_VERSION,
+    render_compact_setup_header(
+        version=INVRAM_RUN_VERSION,
         subtitle="Setup Wizard",
         gpu_name=gpu_name,
         vram_gb=vram_gb,
         host_ram_gb=host_ram_gb,
         disk_gb=disk_gb,
-        cuda_ok=bool(doc.get("cuda_available", bool(gpus))),
         as_json=bool(args.json),
     )
     if update_thread is not None:
@@ -856,36 +882,16 @@ def run_setup_wizard(
         for err in doc["engine"]["errors"]:
             _p(f"  [!] {err}")
 
-    # Screen 1 — Model Picker (arrow-key TUI + 1-N fallback, green RECOMMENDED badge, dimmed VRAM-exceeded models)
+    # Step 1 — 80-Column-Safe Interactive Model Picker with Live Details Card
     if explicit_repo is not None:
         repo_id = explicit_repo
     elif non_interactive:
         repo_id = rec_repo
     else:
-        m_choices: List[Dict[str, Any]] = []
-        for mspec in MODEL_CATALOG:
-            is_rec = mspec["repo"] == rec_repo
-            min_v = float(mspec.get("min_vram_gb") or 0.0)
-            too_big = vram_gb > 0.0 and vram_gb < min_v
-            if is_rec:
-                badge = f"★ RECOMMENDED FOR YOUR {vram_disp} GPU"
-            elif too_big:
-                badge = str(mspec.get("needs_tag") or f"Needs {int(min_v)} GB+")
-            else:
-                badge = str(mspec.get("vram_band") or "")
-            m_choices.append(
-                {
-                    "value": mspec["repo"],
-                    "label": mspec["label"],
-                    "detail": mspec["summary"],
-                    "badge": badge,
-                    "dim": too_big,
-                }
-            )
-        picked = tui_select(
-            "Step 1/5 · Choose Model Release (100% True In-VRAM):",
-            m_choices,
-            default_value=rec_repo,
+        picked = select_model_interactive(
+            MODEL_CATALOG,
+            vram_gb=vram_gb,
+            rec_repo=rec_repo,
             input_fn=input_fn,
             non_interactive=non_interactive,
             as_json=bool(args.json),
@@ -932,28 +938,82 @@ def run_setup_wizard(
     else:
         rec_tier = recommend_engram_tier(host_ram_gb)
 
-    # Screen 2 — Engram / Pack Picker (0 MiB VRAM)
+    cat_spec = next((m for m in MODEL_CATALOG if m["repo"] == repo_id), None)
+    model_short = str((cat_spec or {}).get("short_name") or repo_id.split("/")[-1])
+
+    # Default smart runtime settings
+    loop_escape = str(args.loop_escape or "rollback")
+    park_mode = str(args.park or "ram")
+    ram_budget = str(args.ram_budget or "auto")
+    engram_device = str(args.engram_device or "cpu")
+    host = str(args.host or "127.0.0.1")
+    port = int(args.port)
+    model_name = str(args.model_name or DEFAULT_MODEL_NAME)
     req_engram = args.engram
-    if is_dsv4:
-        if req_engram == "auto" or (req_engram is None and non_interactive):
-            chosen_engram = rec_tier
-        elif req_engram in ("ram", "nvme", "none"):
-            chosen_engram = req_engram
-        elif req_engram == "full":
-            chosen_engram = "ram"
-        else:
+    req_client = args.client
+    req_desktop_icon = getattr(args, "desktop_icon", None)
+
+    def _resolve_default_engram() -> str:
+        if is_dsv4:
+            if req_engram in ("ram", "nvme", "none"):
+                return str(req_engram)
+            if req_engram == "full":
+                return "ram"
+            return rec_tier
+        if is_single_qwen8:
+            return "none"
+        if req_engram in ("none", "full"):
+            return str(req_engram)
+        if req_engram in ("ram", "nvme"):
+            return "full"
+        return rec_tier
+
+    default_engram = _resolve_default_engram()
+    if is_single_qwen8:
+        engram_preview: Optional[str] = "Self-contained single file (0 MB extra RAM)"
+    elif is_dsv4:
+        engram_preview = f"{default_engram.upper()} mode (0 MiB VRAM)"
+    else:
+        engram_preview = "Full CPU knowledge pack (+10.6 GB, 0 VRAM)" if default_engram == "full" else "Single-file compact mode (0 MB extra)"
+
+    # Step 2 — 1-Keypress Quick Start vs Plain-English Customize
+    setup_mode = "quick"
+    if not non_interactive:
+        setup_mode = prompt_quickstart_or_customize(
+            model_short=model_short,
+            engram_summary=engram_preview,
+            port=port,
+            include_thinking_controls=not is_dsv4,
+            input_fn=input_fn,
+            non_interactive=non_interactive,
+            as_json=bool(args.json),
+        )
+
+    chosen_engram = default_engram
+    chosen_client = req_client if req_client is not None else "claude-code"
+    if req_desktop_icon is not None:
+        create_desktop_icon = bool(req_desktop_icon)
+    elif args.no_download:
+        # Dry-run (--no-download) avoids writing to real ~/Desktop unless explicitly requested
+        create_desktop_icon = False
+    else:
+        create_desktop_icon = True
+
+    if setup_mode == "customize" and not non_interactive:
+        # Knowledge pack picker (only for multi-edition packs)
+        if is_dsv4 and req_engram not in ("ram", "nvme", "none"):
             e_choices = [
                 {
                     "value": spec["id"],
                     "label": f"{spec['id'].upper():<4} ({spec['size_label']})",
                     "detail": spec["summary"],
-                    "badge": f"★ RECOMMENDED FOR {ram_disp} RAM" if spec["id"] == rec_tier else spec["ram_band"],
+                    "badge": "Recommended" if spec["id"] == rec_tier else spec["ram_band"],
                     "dim": False,
                 }
                 for spec in DEEPSEEK_V4_ENGRAM_SPECS
             ]
             picked_e = tui_select(
-                "Step 2/5 · DeepSeek-V4.1 Engram Mode (0 MiB VRAM):",
+                "Knowledge pack mode (0 MiB GPU VRAM):",
                 e_choices,
                 default_value=rec_tier,
                 input_fn=input_fn,
@@ -961,30 +1021,19 @@ def run_setup_wizard(
                 as_json=bool(args.json),
             )
             chosen_engram = picked_e if picked_e in ("ram", "nvme", "none") else rec_tier
-    elif is_single_qwen8:
-        chosen_engram = "none"
-        if not args.json:
-            _p("  ✓ Pack Mode: Self-contained single-file Zero-Engram (0 MB CPU RAM overhead).")
-    else:
-        if req_engram == "auto" or (req_engram is None and non_interactive):
-            chosen_engram = rec_tier
-        elif req_engram in ("none", "full"):
-            chosen_engram = req_engram
-        elif req_engram in ("ram", "nvme"):
-            chosen_engram = "full"
-        else:
+        elif not is_single_qwen8 and req_engram not in ("none", "full"):
             e_choices = [
                 {
                     "value": spec["id"],
                     "label": f"{spec['id'].upper():<4} ({spec['size_label']})",
                     "detail": spec["summary"],
-                    "badge": f"★ RECOMMENDED FOR {ram_disp} RAM" if spec["id"] == rec_tier else spec["ram_band"],
+                    "badge": f"Recommended ({ram_disp} RAM)" if spec["id"] == rec_tier else spec["ram_band"],
                     "dim": False,
                 }
                 for spec in ENGRAM_TIER_SPECS
             ]
             picked_e = tui_select(
-                "Step 2/5 · Choose Knowledge / Engram Pack (CPU-pinned, 0 MiB VRAM):",
+                "Optional CPU knowledge pack (0 MiB GPU VRAM):",
                 e_choices,
                 default_value=rec_tier,
                 input_fn=input_fn,
@@ -993,19 +1042,9 @@ def run_setup_wizard(
             )
             chosen_engram = picked_e if picked_e in ("none", "full") else rec_tier
 
-    # Smart runtime toggles
-    loop_escape = str(args.loop_escape or "rollback")
-    park_mode = str(args.park or "ram")
-    ram_budget = str(args.ram_budget or "auto")
-    engram_device = str(args.engram_device or "cpu")
-    host = str(args.host or "127.0.0.1")
-    port = int(args.port)
-    model_name = str(args.model_name or DEFAULT_MODEL_NAME)
-
-    if not non_interactive:
         if not is_dsv4:
             if not tui_confirm(
-                f"Anti-loop thinking guard (--loop-escape {loop_escape})?",
+                "Enable anti-loop thinking guard? (Recommended: Yes)",
                 default=(loop_escape != "off"),
                 input_fn=input_fn,
                 non_interactive=non_interactive,
@@ -1013,15 +1052,16 @@ def run_setup_wizard(
             ):
                 loop_escape = "off"
             if not tui_confirm(
-                f"Idle GPU memory parking (--park {park_mode}, frees VRAM when idle)?",
+                "Free GPU memory automatically when idle? (Recommended: Yes)",
                 default=(park_mode != "none"),
                 input_fn=input_fn,
                 non_interactive=non_interactive,
                 as_json=bool(args.json),
             ):
                 park_mode = "none"
+
         ans_port = tui_text(
-            "Server port",
+            f"Local server port (default: {port})",
             default=str(port),
             input_fn=input_fn,
             non_interactive=non_interactive,
@@ -1030,35 +1070,37 @@ def run_setup_wizard(
         if ans_port.isdigit() and 1 <= int(ans_port) <= 65535:
             port = int(ans_port)
 
-    # Screen 4 (chosen before download so wizard is uninterrupted) — Client Picker (1-7)
-    req_client = args.client
-    if req_client is not None:
-        chosen_client = req_client
-    elif non_interactive:
-        chosen_client = "claude-code"
-    else:
-        c_choices = [
-            {
-                "value": cid,
-                "label": label,
-                "detail": "",
-                "badge": "Default" if cid == "claude-code" else "",
-                "dim": cid == "none",
-            }
-            for cid, label in CLIENT_CHOICES
-        ]
-        picked_c = tui_select(
-            "Step 4/5 · Choose your coding/chat client for copy-paste config:",
-            c_choices,
-            default_value="claude-code",
-            input_fn=input_fn,
-            non_interactive=non_interactive,
-            as_json=bool(args.json),
-        )
-        chosen_client = picked_c if any(picked_c == cid for cid, _ in CLIENT_CHOICES) else "claude-code"
+        if req_desktop_icon is None:
+            create_desktop_icon = tui_confirm(
+                "Create Desktop Icon & App Launcher for 1-click launch? (Recommended: Yes)",
+                default=True,
+                input_fn=input_fn,
+                non_interactive=non_interactive,
+                as_json=bool(args.json),
+            )
 
-    # Screen 3 — Disk check + Download & SHA-256 verify with live progress bars
-    cat_spec = next((m for m in MODEL_CATALOG if m["repo"] == repo_id), None)
+        if req_client is None:
+            c_choices = [
+                {
+                    "value": cid,
+                    "label": label,
+                    "detail": "",
+                    "badge": "Recommended" if cid == "claude-code" else "",
+                    "dim": cid == "none",
+                }
+                for cid, label in CLIENT_CHOICES
+            ]
+            picked_c = tui_select(
+                "Choose your AI coding or chat app for setup instructions:",
+                c_choices,
+                default_value="claude-code",
+                input_fn=input_fn,
+                non_interactive=non_interactive,
+                as_json=bool(args.json),
+            )
+            chosen_client = picked_c if any(picked_c == cid for cid, _ in CLIENT_CHOICES) else "claude-code"
+
+    # Download & SHA-256 verification
     base_gb = float(cat_spec["base_disk_gb"]) if cat_spec else 12.2
     if is_dsv4:
         tier_extra_gb = next((s["extra_gb"] for s in DEEPSEEK_V4_ENGRAM_SPECS if s["id"] == chosen_engram), 0.0)
@@ -1072,7 +1114,7 @@ def run_setup_wizard(
     if not args.no_download:
         if disk_gb > 0.0 and disk_gb < est_need_gb:
             _p(f"\n[!] Warning: ~{est_need_gb:.1f} GB needed, {disk_gb:.1f} GB free at {model_dir}.")
-        _p(f"\nStep 3/5 · Downloading & SHA-256 verifying {repo_id} (engram={chosen_engram}) -> {model_dir} ...")
+        _p(f"\nDownloading & SHA-256 verifying {repo_id} -> {model_dir} ...")
         if download_fn is _download_and_verify_pack:
             download_info = _download_and_verify_pack(
                 repo_id,
@@ -1107,9 +1149,11 @@ def run_setup_wizard(
     client_snippet = format_client_snippet(chosen_client, host, port, model_name=model_name)
 
     # Save profile cleanly under ~/.config/invram-run/profile.json
-    profile_path = pathlib.Path.home() / ".config" / "invram-run" / "profile.json"
+    eff_profile_path = pathlib.Path(profile_path).expanduser().resolve() if profile_path is not None else get_profile_path()
+    launcher_info: Dict[str, Any] = {"ok": False, "skipped": not create_desktop_icon, "created": []}
     summary: Dict[str, Any] = {
         "version": INVRAM_RUN_VERSION,
+        "setup_mode": setup_mode,
         "hardware": {
             "gpu": gpu_name,
             "vram_gb": vram_gb,
@@ -1132,19 +1176,26 @@ def run_setup_wizard(
             "host": host,
             "port": port,
             "client": chosen_client,
+            "desktop_icon": create_desktop_icon,
         },
         "download": download_info,
+        "desktop_launcher": launcher_info,
         "serve_command": serve_cmd_str,
+        "launch_command": "invram-run launch",
         "client_snippet": client_snippet,
-        "profile_path": str(profile_path),
+        "profile_path": str(eff_profile_path),
     }
     try:
-        profile_path.parent.mkdir(parents=True, exist_ok=True)
-        profile_path.write_text(json.dumps(summary["config"], indent=2) + "\n", encoding="utf-8")
+        eff_profile_path.parent.mkdir(parents=True, exist_ok=True)
+        eff_profile_path.write_text(json.dumps(summary["config"], indent=2) + "\n", encoding="utf-8")
     except Exception:
         pass
 
-    # Screen 5 — Ready Summary Card + Syntax-Highlighted Code Box + Launch Confirmation
+    if create_desktop_icon:
+        launcher_info = launcher_fn()
+        summary["desktop_launcher"] = launcher_info
+
+    # Ready Summary Card + Launch Confirmation
     if args.json:
         print(json.dumps(summary, indent=2), flush=True)
     else:
@@ -1156,18 +1207,21 @@ def run_setup_wizard(
             host=host,
             port=port,
             max_seq_len=eff_setup_max_seq_len,
-            serve_cmd_str=serve_cmd_str,
+            serve_cmd_str="invram-run launch   # or: " + serve_cmd_str,
             client_label=chosen_client,
             client_snippet=client_snippet,
             as_json=False,
         )
+        if create_desktop_icon and launcher_info.get("ok"):
+            desk = launcher_info.get("desktop_entry") or "App Launcher"
+            _p(f"  ✓ Desktop Icon created ({desk}) — double-click InVRAM or run `invram-run launch` anytime.")
 
     should_launch = False
     if getattr(args, "launch", False):
         should_launch = True
     elif not non_interactive and not getattr(args, "no_launch", False) and not args.no_download:
         should_launch = tui_confirm(
-            "Launch invram-run serve now?",
+            "Start InVRAM now and open the local Web Dashboard? (Recommended: Yes)",
             default=True,
             input_fn=input_fn,
             non_interactive=non_interactive,
@@ -1175,7 +1229,10 @@ def run_setup_wizard(
         )
 
     if should_launch:
-        return cli_main(serve_cmd[1:]), summary
+        launch_argv = list(serve_cmd[1:])
+        if "--open" not in launch_argv:
+            launch_argv.append("--open")
+        return cli_main(launch_argv), summary
     return 0, summary
 
 
@@ -1386,7 +1443,15 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_set.add_argument("--no-download", action="store_true", default=False, help="Skip downloading files (print plan & config only)")
     p_set.add_argument("--launch", action="store_true", default=False, help="Launch `invram-run serve` immediately after setup")
     p_set.add_argument("--no-launch", action="store_true", default=False, help="Do not prompt to launch server after setup")
+    p_set.add_argument("--desktop-icon", dest="desktop_icon", action="store_true", default=None, help="Create a Desktop Icon & App Launcher for 1-click launch")
+    p_set.add_argument("--no-desktop-icon", dest="desktop_icon", action="store_false", help="Skip creating a Desktop Icon & App Launcher")
     p_set.add_argument("--json", action="store_true", default=False, help="Emit JSON summary")
+
+    p_lch = sub.add_parser("launch", help="Start your saved model (if not already running) and open the local Web Dashboard")
+    p_lch.add_argument("--no-open", action="store_true", default=False, help="Do not open the browser automatically")
+    p_lch.add_argument("--host", type=str, default=None, help="Override saved server host")
+    p_lch.add_argument("--port", type=int, default=None, help="Override saved server port")
+    p_lch.add_argument("--profile", type=str, default=None, help="Path to custom saved profile.json")
 
     p_srv = sub.add_parser("serve", help="Start local OpenAI + Anthropic /v1/messages SSE inference server")
     p_srv.add_argument("--model", type=str, default=None, help="Path to model pack directory OR model.g8d file")
@@ -1512,6 +1577,14 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         return _inspect_g8d(args.path, as_json=bool(args.json))
     if args.cmd == "update":
         return run_update_command(args)
+    if args.cmd == "launch":
+        return run_launch_command(
+            profile_path=pathlib.Path(args.profile) if args.profile else None,
+            no_open=bool(args.no_open),
+            host_override=args.host,
+            port_override=args.port,
+            serve_dispatch_fn=cli_main,
+        )
     if args.cmd == "setup":
         if args.max_seq_len is not None and int(args.max_seq_len) < 256:
             parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")

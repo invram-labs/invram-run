@@ -1,4 +1,4 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.18`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.19`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -16,11 +16,22 @@ Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal 
 
 ## Quickstart (`<60s`)
 
+**Fastest install (recommended — avoids silent 60s `pip` wheel unpack delays):**
+```bash
+uv pip install invram-run && invram-run setup
+```
+
+**Standard `pip` fallback:**
 ```bash
 pip install -U invram-run && invram-run setup
 ```
 
-`invram-run` bundles `hf-xet` and `huggingface-hub` automatically for fast multi-stream Hugging Face downloads (no extra `pip install` required). `invram-run setup` opens the arrow-key TUI wizard, detects your GPU/RAM/disk, highlights the recommended model for your card, downloads with live MB/s + ETA and SHA-256 verification progress bars, and prints ready-to-paste client configs.
+`invram-run` bundles `hf-xet` and `huggingface-hub` automatically for fast multi-stream Hugging Face downloads (no extra install required). `invram-run setup` opens a clean 80-column-friendly interactive wizard that detects your GPU/RAM/disk, previews live model details as you arrow up/down, offers a **1-keypress Quick Start with Recommended Defaults**, creates a **Desktop Icon / App Launcher** (Linux/Windows/macOS), and saves your profile so you never have to memorize CLI flags:
+
+```bash
+# Launch your saved model and open the offline Web Dashboard in 1 command (or double-click the InVRAM Desktop Icon):
+invram-run launch
+```
 
 > **Pascal / Tesla P40 (`sm_61`) Note:** PyTorch `2.7+` dropped `sm_61`, so install PyTorch `2.6.0` (`cu124` or `cu121`) first:
 > `pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124 && pip install -U invram-run`
@@ -131,7 +142,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's new in v0.2.4–v0.2.17 (Concurrent Request Safety, Demand-Paged KV, Suffix Caching, Offline WebUI, Live Telemetry, 5-Model TUI, 1M Default, Pascal sm_61, Docker/WSL2)</summary>
+<summary>What's new in v0.2.4–v0.2.19 (1-Click Launcher & Desktop Icon, 80-Col Interactive Setup, 8 GB Desktop OOM Fix, Concurrent Safety, Demand-Paged KV, Offline WebUI)</summary>
+
+- **`v0.2.19` First-Class Install, Desktop Launcher & 80-Column TUI Overhaul:** Adds `invram-run launch` + cross-platform Desktop Icon / App Launcher (Linux `.desktop` + SVG icon, Windows `.lnk`/`.bat`, macOS `InVRAM.app`), replaces clipped model lists with an 80-column-verified interactive selector + live word-wrapped model details card, adds 1-keypress **Quick Start with Recommended Defaults** + plain-English Customize prompts, bundles missing tokenizer/grammar runtime dependencies, and hardens 8 GB desktop GPU memory headroom.
 
 - **`v0.2.17` Concurrent Request Safety & Endpoint Stability:** Serializes concurrent HTTP requests cleanly on single-slot local runtimes (zero KV/state corruption across simultaneous clients), guards `/health` & `/v1/invram/stats` when vision is inactive (`None`), and hardens non-streaming (`stream=false`) completions and eager fallback paths.
 - **`v0.2.16` Demand-Paged KV (`-1.32 GiB` Boot VRAM) & Coding-Agent Suffix Caching:** Grows KV cache pages on demand instead of pre-allocating full long-context slabs at startup (reclaiming up to `1.32 GiB` of boot VRAM for cleaner desktop headroom) and adds multi-turn coding-agent suffix caching for faster iterative edit/diff loops with zero logit bleed.
@@ -175,7 +188,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 
 ## Package Layout (`Non-Converting Free Local / Commercial Binary`)
 
-- **Readable Python files:** `invram_run/cli.py`, `invram_run/tui.py`, `invram_run/webui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, offline Web Dashboard, HTTP/SSE server, and confirm zero telemetry yourself.
+- **Readable Python files:** `invram_run/cli.py`, `invram_run/launcher.py`, `invram_run/setup_wizard.py`, `invram_run/tui.py`, `invram_run/webui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, Desktop Launcher, offline Web Dashboard, HTTP/SSE server, and confirm zero telemetry yourself.
 - **Compiled GPU engine:** `invram_run/_engine/` bundles precompiled native `.so` extensions (`manylinux_2_28_x86_64`, Python `3.10–3.13`) for NVIDIA `sm_61`–`sm_120`.
 
 ## Agent-Guided Setup

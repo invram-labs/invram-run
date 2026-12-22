@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "invram-run"
-version = "0.2.18"
+version = "0.2.19"
 description = "Free local single-GPU inference runner (NVIDIA Pascal sm_61 to Blackwell sm_120, 1M context, OpenAI + Anthropic SSE)"
 readme = "README.md"
 license = {text = "InVRAM Non-Converting Free Local / Commercial Binary License — Patent Pending (no Apache/MIT patent grant)"}
@@ -17,8 +17,16 @@ dependencies = [
     "transformers>=5.26.0",
     "huggingface-hub>=0.25.0",
     "hf-xet>=1.0.0",
+    "tiktoken>=0.7.0",
+    "xgrammar>=0.1.0",
+    "pillow>=10.0.0",
     "rich>=13.0.0",
     "questionary>=2.0.0",
+]
+
+[project.optional-dependencies]
+mistral = [
+    "mistral-common>=1.5.0",
 ]
 
 [project.scripts]
@@ -28,4 +36,4 @@ invram-run = "invram_run.cli:cli_main"
 include = ["invram_run*"]
 
 [tool.setuptools.package-data]
-invram_run = ["*.so", "**/*.so", "**/*.ecubin", "**/*.json"]
+invram_run = ["*.so", "**/*.so", "**/*.ecubin", "**/*.json", "**/*.svg"]

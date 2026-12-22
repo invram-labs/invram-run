@@ -8,7 +8,7 @@ import os
 # Prevent CUDA allocator fragmentation OOMs on physical 12 GB GPUs (must be set before `import torch`).
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-__version__ = "0.2.18"
+__version__ = "0.2.19"
 
 try:
     from invram_run._engine.serving.prefix_ring import (  # type: ignore
