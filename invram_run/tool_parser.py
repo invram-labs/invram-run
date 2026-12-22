@@ -573,10 +573,17 @@ def parse_assistant_output(
             tc = dict(val)
             tc["id"] = f"{id_prefix}{uuid.uuid4().hex[:12]}"
             tool_calls.append(tc)
+    raw_text_out = "".join(text_parts).strip("\r\n")
+    if not raw_text_out.strip():
+        text_out = ""
+    elif parser.stopped:
+        text_out = raw_text_out.strip()
+    else:
+        text_out = raw_text_out
     return {
         "thinking": "".join(think_parts).strip(),
-        # Strip only leading/trailing CR/LF — NEVER spaces/tabs (preserves ` ` blank context lines in unified diffs!)
-        "text": "".join(text_parts).strip("\r\n"),
+        # Strip only CR/LF unless empty or truncated by stop_sequences (preserves ` ` lines in unified diffs!)
+        "text": text_out,
         "tool_calls": tool_calls,
     }
 

@@ -461,6 +461,7 @@ def test_enable_thinking_and_no_think_controls() -> None:
 
 def test_unified_diff_space_preservation_and_finish_reason_length() -> None:
     """#192 regression: preserve trailing/leading spaces in unified diffs & report finish_reason='length' on max_tokens."""
+    from invram_run.tool_parser import stream_openai_sse
     # 1. diff_09_py_two_hunks ends with a single-space blank context line `" "`!
     diff_09 = (
         "--- a/cfg.py\n"

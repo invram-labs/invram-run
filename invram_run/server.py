@@ -84,6 +84,7 @@ def _stream_text_as_openai_sse(
     parse_tools: bool = True,
     prompt_tokens: Optional[int] = None,
     include_usage: bool = True,
+    finish_reason_fn: Optional[Any] = None,
 ) -> Iterable[bytes]:
     yield from stream_openai_sse(
         chunks,
@@ -93,6 +94,7 @@ def _stream_text_as_openai_sse(
         parse_tools=parse_tools,
         prompt_tokens=prompt_tokens,
         include_usage=include_usage,
+        finish_reason_fn=finish_reason_fn,
     )
 
 
