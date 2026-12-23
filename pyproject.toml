@@ -20,6 +20,7 @@ dependencies = [
     "tiktoken>=0.7.0",
     "xgrammar>=0.1.0",
     "pillow>=10.0.0",
+    "mistral-common>=1.5.0",
     "rich>=13.0.0",
     "questionary>=2.0.0",
 ]
