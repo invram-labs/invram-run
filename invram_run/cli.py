@@ -23,15 +23,38 @@ import webbrowser
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from invram_run import __version__ as INVRAM_RUN_VERSION
+from invram_run.catalog import (
+    DEEPSEEK_V4_ENGRAM_SPECS,
+    DEEPSEEK_V4_HF_REPO,
+    DEFAULT_HF_REPO,
+    ENGRAM_STORAGE_SPECS,
+    ENGRAM_TIER_SPECS,
+    MODEL_ALIASES,
+    MODEL_CATALOG,
+    MUSE_GLIMMER_12GB_HF_REPO,
+    QWEN4_8GB_HF_REPO,
+    QWEN4_27B_12GB_HF_REPO,
+    UNIVERSAL_ENGRAM_SIZE_SPECS,
+    UNRELEASED_MODEL_SCHEMAS,
+    build_engram_size_options,
+    detect_local_pack_engram_sizes,
+    detect_repo_tree_engram_sizes,
+    get_catalog_spec,
+    normalize_engram_flags,
+    recommend_universal_engram,
+)
 from invram_run.doctor import doctor_main, run_doctor
 from invram_run.launcher import get_profile_path, install_desktop_launcher, run_launch_command
 from invram_run.setup_wizard import (
+    prompt_engram_size_and_storage,
     prompt_quickstart_or_customize,
     render_compact_setup_header,
+    render_step_indicator,
     select_model_interactive,
 )
 from invram_run.tui import (
     HAS_RICH,
+    boot_spinner,
     get_console,
     render_brand_header,
     render_code_card,
@@ -48,153 +71,9 @@ from invram_run.tui import (
 
 PYPI_PACKAGE_JSON_URL = "https://pypi.org/pypi/invram-run/json"
 
-DEFAULT_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M"
-QWEN4_8GB_HF_REPO = "InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M"
-QWEN4_27B_12GB_HF_REPO = "InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M"
-MUSE_GLIMMER_12GB_HF_REPO = "InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M"
-DEEPSEEK_V4_HF_REPO = "InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB"
 DEFAULT_MODEL_NAME = "invram-g8d-local"
 DEFAULT_MAX_SEQ_LEN = 8192
 DEEPSEEK_V4_DEFAULT_MAX_SEQ_LEN = 1048576
-
-MODEL_CATALOG: Tuple[Dict[str, Any], ...] = (
-    {
-        "id": "qwen4-8gb",
-        "repo": QWEN4_8GB_HF_REPO,
-        "short_name": "Qwen4-35B-A3B (8 GB)",
-        "vram_short": "8.0 GB",
-        "download_short": "9.3 GB",
-        "context_short": "1M ctx",
-        "label": "Qwen4-35B-A3B Gauss8D 8 GB 1M (7.98 GiB VRAM, 9.26 GB download)",
-        "vram_band": "8-12 GB GPUs",
-        "min_vram_gb": 7.5,
-        "needs_tag": "Needs 8 GB+",
-        "summary": "Fast coding & JSON (108 tok/s on RTX 3060), single file, 1M context via host RAM KV",
-        "base_disk_gb": 9.5,
-        "single_edition_no_engram": True,
-    },
-    {
-        "id": "qwen4-12gb",
-        "repo": DEFAULT_HF_REPO,
-        "short_name": "Qwen4-35B-A3B (12 GB)",
-        "vram_short": "10.8 GB",
-        "download_short": "12.0 GB",
-        "context_short": "1M ctx",
-        "label": "Qwen4-35B-A3B Gauss8D 12 GB 1M (10.76 GiB VRAM, 12.0 GB + optional 10.6 GB Engram)",
-        "vram_band": "12-80 GB GPUs",
-        "min_vram_gb": 11.2,
-        "needs_tag": "Needs 12 GB+",
-        "summary": "50/50 strict coding agent, 58.1% GPQA-Diamond, 1M context + optional CPU knowledge pack",
-        "base_disk_gb": 12.2,
-        "single_edition_no_engram": False,
-    },
-    {
-        "id": "qwen4-27b-12gb",
-        "repo": QWEN4_27B_12GB_HF_REPO,
-        "short_name": "Qwen4-27B Dense (12 GB)",
-        "vram_short": "11.2 GB",
-        "download_short": "13.9 GB",
-        "context_short": "1M ctx",
-        "label": "Qwen4-27B-Dense Gauss8D 12 GB 1M (11.15 GiB VRAM, 13.9 GB single .g8d)",
-        "vram_band": "12-80 GB GPUs",
-        "min_vram_gb": 11.2,
-        "needs_tag": "Needs 12 GB+",
-        "summary": "Dense 27B coding & reasoning + 1M context + lossless MTP, 100% HumanEval-32",
-        "base_disk_gb": 14.2,
-        "single_edition_no_engram": True,
-    },
-    {
-        "id": "muse-glimmer-12gb",
-        "repo": MUSE_GLIMMER_12GB_HF_REPO,
-        "short_name": "Muse-Glimmer 30B (12 GB)",
-        "vram_short": "9.2 GB",
-        "download_short": "12.0 GB",
-        "context_short": "1M ctx",
-        "label": "Muse-Glimmer-1.5-30B Gauss8D 12 GB 1M (9.17 GiB weights w/ DFlash-2, optional Vision/Video)",
-        "vram_band": "12-80 GB GPUs",
-        "min_vram_gb": 11.2,
-        "needs_tag": "Needs 12 GB+",
-        "summary": "Dense 30B + 1M context + on-demand Image & Video vision (0 MiB idle vision VRAM)",
-        "base_disk_gb": 12.0,
-        "single_edition_no_engram": True,
-    },
-    {
-        "id": "deepseek-v4.1",
-        "repo": DEEPSEEK_V4_HF_REPO,
-        "short_name": "DeepSeek-V4.1 748B (96 GB)",
-        "vram_short": "91.5 GB",
-        "download_short": "91.0 GB",
-        "context_short": "1M ctx",
-        "label": "DeepSeek-V4.1-Flash-1214 Max Crush 748B (91.5-94.0 GiB VRAM, ~91 GB + optional 24.3 GB Engram)",
-        "vram_band": "96 GB+ GPUs (e.g. RTX PRO 6000)",
-        "min_vram_gb": 90.0,
-        "needs_tag": "Needs 96 GB+",
-        "summary": "748B MoE frontier + full 1M context + 3x MTP (84-99 tok/s, 85.98% HumanEval)",
-        "base_disk_gb": 92.0,
-        "single_edition_no_engram": False,
-    },
-)
-
-MODEL_ALIASES: Dict[str, str] = {
-    "qwen4-8gb": QWEN4_8GB_HF_REPO,
-    "qwen4-8gb-v1.2": QWEN4_8GB_HF_REPO,
-    "8gb": QWEN4_8GB_HF_REPO,
-    "qwen4-12gb": DEFAULT_HF_REPO,
-    "qwen4-12gb-v1.1.5": DEFAULT_HF_REPO,
-    "12gb": DEFAULT_HF_REPO,
-    "qwen4-27b-12gb": QWEN4_27B_12GB_HF_REPO,
-    "qwen4-27b": QWEN4_27B_12GB_HF_REPO,
-    "27b": QWEN4_27B_12GB_HF_REPO,
-    "muse-glimmer-12gb": MUSE_GLIMMER_12GB_HF_REPO,
-    "glimmer-12gb": MUSE_GLIMMER_12GB_HF_REPO,
-    "glimmer": MUSE_GLIMMER_12GB_HF_REPO,
-    "muse-glimmer": MUSE_GLIMMER_12GB_HF_REPO,
-    "deepseek-v4.1": DEEPSEEK_V4_HF_REPO,
-    "deepseek-v4": DEEPSEEK_V4_HF_REPO,
-    "1214": DEEPSEEK_V4_HF_REPO,
-    "96gb": DEEPSEEK_V4_HF_REPO,
-}
-
-ENGRAM_TIER_SPECS: Tuple[Dict[str, Any], ...] = (
-    {
-        "id": "none",
-        "size_label": "0 MB",
-        "extra_gb": 0.0,
-        "summary": "Zero-Engram Flagship (single 12.0 GB coding & reasoning file, 0 VRAM)",
-        "ram_band": "4-32 GB RAM PCs",
-    },
-    {
-        "id": "full",
-        "size_label": "+10.6 GB",
-        "extra_gb": 10.8,
-        "summary": "Full-Engram Knowledge Pack (CPU-pinned INT4 knowledge table, 58% TriviaQA, 50/50 AgentSmoke-50, 58.1% GPQA, 0 VRAM)",
-        "ram_band": "32-64+ GB RAM PCs",
-    },
-)
-
-DEEPSEEK_V4_ENGRAM_SPECS: Tuple[Dict[str, Any], ...] = (
-    {
-        "id": "ram",
-        "size_label": "+24.3 GB",
-        "extra_gb": 24.3,
-        "summary": "RAM-Pinned Engram (mmap + MADV_WILLNEED, 0 MiB VRAM, fastest 0.04 tok/s overhead)",
-        "ram_band": "64+ GB RAM hosts",
-    },
-    {
-        "id": "nvme",
-        "size_label": "+24.3 GB",
-        "extra_gb": 24.3,
-        "summary": "Direct NVMe Engram (mmap + MADV_RANDOM, 0 MiB VRAM, minimal host RAM)",
-        "ram_band": "16-48 GB RAM hosts with fast NVMe",
-    },
-    {
-        "id": "none",
-        "size_label": "0 MB",
-        "extra_gb": 0.0,
-        "summary": "Zero-Engram Bypass (skips 24.3 GB engram_*.mmap.bin download, 0 MiB VRAM, 0 GB RAM)",
-        "ram_band": "Minimal download / fast boot",
-    },
-)
 
 CLIENT_CHOICES: Tuple[Tuple[str, str], ...] = (
     ("claude-code", "Claude Code (Anthropic /v1/messages)"),
@@ -336,6 +215,7 @@ def _select_repo_files(
     repo_files: Sequence[Dict[str, Any]],
     engram_tier: str,
     repo_id: str = "",
+    engram_size: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Select tier-matched model pack + tokenizer/config files PLUS matching Engram sidecar files."""
     core_exact = {
@@ -350,6 +230,7 @@ def _select_repo_files(
         "merges.txt",
         "chat_template.jinja",
         "tiktoken.model",
+        "tekken.json",
         "tokenization_qwen4.py",
         "encoding_qwen4.py",
         "processing_qwen4.py",
@@ -366,8 +247,12 @@ def _select_repo_files(
         "INVRAM_RELEASE_SIGNING_KEY.pub",
     }
 
+    eff_storage, eff_size = normalize_engram_flags(engram_tier, engram_size)
+    if eff_size is None:
+        eff_size = "none" if eff_storage in (None, "none") else "full"
+
     if is_deepseek_v4_hf_repo(repo_id, repo_files):
-        eff_eng = str(engram_tier or "ram").strip().lower()
+        include_dsv4_engram = eff_storage != "none" and eff_size != "none"
         selected_ds: List[Dict[str, Any]] = []
         for item in repo_files:
             if item.get("type") != "file":
@@ -378,7 +263,7 @@ def _select_repo_files(
             base_low = base.lower()
 
             if _is_deepseek_v4_engram_file(rpath):
-                if eff_eng != "none":
+                if include_dsv4_engram:
                     selected_ds.append(item)
                 continue
 
@@ -403,9 +288,6 @@ def _select_repo_files(
                 continue
         return selected_ds
 
-    tier_prefixes = {
-        "full": ("engram_full", "engram_int4", "engram_int8", "engram_"),
-    }
     selected: List[Dict[str, Any]] = []
     g8d_candidates: List[Dict[str, Any]] = []
     for item in repo_files:
@@ -421,19 +303,26 @@ def _select_repo_files(
         if low.endswith(".g8d"):
             g8d_candidates.append(item)
             continue
-        if engram_tier in tier_prefixes:
-            prefs = tier_prefixes[engram_tier]
-            if engram_tier == "full":
-                if (
-                    low.startswith(("engram_full", "engram_int4", "engram_int8"))
-                    or low in ("engram_int4.bin", "engram_int8.bin", "engram_scales.bin", "engram_meta.json")
-                ):
-                    selected.append(item)
-            elif any(low.startswith(p) for p in prefs):
+        if eff_size == "compact":
+            if (
+                low.startswith(("engram_compact", "engram_512m", "engram_1.9g", "engram_coding"))
+                or low in ("engram_scales.bin", "engram_meta.json")
+            ):
+                selected.append(item)
+        elif eff_size == "full":
+            if (
+                low.startswith(("engram_full", "engram_int4", "engram_int8"))
+                or low in ("engram_int4.bin", "engram_int8.bin", "engram_scales.bin", "engram_meta.json")
+            ):
                 selected.append(item)
 
     if g8d_candidates:
-        preferred_suffix = "-full-engram.g8d" if engram_tier == "full" else "-zero-engram.g8d"
+        if eff_size == "full":
+            preferred_suffix = "-full-engram.g8d"
+        elif eff_size == "compact":
+            preferred_suffix = "-compact-engram.g8d"
+        else:
+            preferred_suffix = "-zero-engram.g8d"
         picked = next(
             (it for it in g8d_candidates if str(it.get("path", "")).lower().endswith(preferred_suffix)),
             g8d_candidates[0],
@@ -502,6 +391,7 @@ def _download_and_verify_pack(
     model_dir: pathlib.Path,
     engram_tier: str,
     *,
+    engram_size: Optional[str] = None,
     prefetched_tree: Optional[Sequence[Dict[str, Any]]] = None,
     as_json: bool = False,
 ) -> Dict[str, Any]:
@@ -518,7 +408,7 @@ def _download_and_verify_pack(
 
     model_dir.mkdir(parents=True, exist_ok=True)
     tree = list(prefetched_tree) if prefetched_tree is not None else _fetch_hf_tree(repo_id)
-    files = _select_repo_files(tree, engram_tier, repo_id=repo_id)
+    files = _select_repo_files(tree, engram_tier, repo_id=repo_id, engram_size=engram_size)
     if not files:
         raise RuntimeError(f"No downloadable model files found in HF repo {repo_id!r}")
 
@@ -658,7 +548,12 @@ def build_serve_command(
     model_name: str = DEFAULT_MODEL_NAME,
     is_deepseek_v4: bool = False,
     max_seq_len: Optional[int] = None,
+    engram_size: Optional[str] = None,
 ) -> List[str]:
+    eff_storage, eff_size = normalize_engram_flags(engram_tier, engram_size)
+    engram_arg = eff_storage or str(engram_tier)
+    size_arg = eff_size or ("none" if engram_arg == "none" else "full")
+
     if is_deepseek_v4:
         cmd = [
             "invram-run",
@@ -666,7 +561,9 @@ def build_serve_command(
             "--model",
             str(model_dir),
             "--engram",
-            str(engram_tier),
+            str(engram_arg),
+            "--engram-size",
+            str(size_arg),
         ]
         if model_name != DEFAULT_MODEL_NAME:
             cmd.extend(["--model-name", str(model_name)])
@@ -686,7 +583,9 @@ def build_serve_command(
         "--model-name",
         str(model_name),
         "--engram",
-        str(engram_tier),
+        str(engram_arg),
+        "--engram-size",
+        str(size_arg),
     ]
     if engram_device != "cpu":
         cmd.extend(["--engram-device", str(engram_device)])
@@ -892,6 +791,7 @@ def run_setup_wizard(
             MODEL_CATALOG,
             vram_gb=vram_gb,
             rec_repo=rec_repo,
+            gpu_name=gpu_name,
             input_fn=input_fn,
             non_interactive=non_interactive,
             as_json=bool(args.json),
@@ -931,15 +831,28 @@ def run_setup_wizard(
         except Exception:
             prefetched_tree = None
 
-    if is_dsv4:
-        rec_tier = recommend_deepseek_v4_engram_mode(host_ram_gb, disk_gb)
-    elif is_single_qwen8:
-        rec_tier = "none"
-    else:
-        rec_tier = recommend_engram_tier(host_ram_gb)
-
-    cat_spec = next((m for m in MODEL_CATALOG if m["repo"] == repo_id), None)
+    cat_spec = get_catalog_spec(repo_id)
     model_short = str((cat_spec or {}).get("short_name") or repo_id.split("/")[-1])
+    base_gb = float(cat_spec["base_disk_gb"]) if cat_spec else 12.2
+
+    detected_tree_sizes = detect_repo_tree_engram_sizes(prefetched_tree)
+    engram_size_options = build_engram_size_options(
+        spec=cat_spec,
+        detected_sizes=detected_tree_sizes,
+        is_deepseek_v4=is_dsv4,
+    )
+    has_optional_engram = len(engram_size_options) > 1
+    if is_single_qwen8 and not detected_tree_sizes and (cat_spec is None or bool(cat_spec.get("single_edition_no_engram", False))):
+        engram_size_options = [dict(UNIVERSAL_ENGRAM_SIZE_SPECS["none"])]
+        has_optional_engram = False
+
+    rec_size, rec_storage = recommend_universal_engram(
+        size_options=engram_size_options,
+        host_ram_gb=host_ram_gb,
+        free_disk_gb=disk_gb,
+        base_disk_gb=base_gb,
+    )
+    rec_tier = rec_storage if is_dsv4 else rec_size
 
     # Default smart runtime settings
     loop_escape = str(args.loop_escape or "rollback")
@@ -949,32 +862,38 @@ def run_setup_wizard(
     host = str(args.host or "127.0.0.1")
     port = int(args.port)
     model_name = str(args.model_name or DEFAULT_MODEL_NAME)
-    req_engram = args.engram
+    req_engram = getattr(args, "engram", None)
+    req_engram_size = getattr(args, "engram_size", None)
     req_client = args.client
     req_desktop_icon = getattr(args, "desktop_icon", None)
 
-    def _resolve_default_engram() -> str:
-        if is_dsv4:
-            if req_engram in ("ram", "nvme", "none"):
-                return str(req_engram)
-            if req_engram == "full":
-                return "ram"
-            return rec_tier
-        if is_single_qwen8:
-            return "none"
-        if req_engram in ("none", "full"):
-            return str(req_engram)
-        if req_engram in ("ram", "nvme"):
-            return "full"
-        return rec_tier
+    norm_req_storage, norm_req_size = normalize_engram_flags(req_engram, req_engram_size)
+    valid_size_ids = [str(o["id"]) for o in engram_size_options]
 
-    default_engram = _resolve_default_engram()
-    if is_single_qwen8:
-        engram_preview: Optional[str] = "Self-contained single file (0 MB extra RAM)"
-    elif is_dsv4:
-        engram_preview = f"{default_engram.upper()} mode (0 MiB VRAM)"
-    else:
-        engram_preview = "Full CPU knowledge pack (+10.6 GB, 0 VRAM)" if default_engram == "full" else "Single-file compact mode (0 MB extra)"
+    def _resolve_default_engram_pair() -> Tuple[str, str]:
+        if not has_optional_engram:
+            return "none", "none"
+        if norm_req_size in ("none",) or norm_req_storage in ("none",):
+            return "none", "none"
+        sz = norm_req_size if norm_req_size in valid_size_ids else (
+            rec_size if norm_req_storage in (None, "auto") else (rec_size if rec_size != "none" else valid_size_ids[-1])
+        )
+        if sz == "none":
+            return "none", "none"
+        st = norm_req_storage if norm_req_storage in ("ram", "nvme") else (rec_storage if rec_storage in ("ram", "nvme") else "ram")
+        return sz, st
+
+    default_engram_size, default_engram_storage = _resolve_default_engram_pair()
+
+    def _format_engram_preview(sz: str, st: str) -> str:
+        if sz == "none" or not has_optional_engram:
+            return "Self-contained single file (0 MB extra RAM)"
+        opt = next((o for o in engram_size_options if str(o["id"]) == sz), None)
+        lbl = str(opt["label"]) if opt else sz.title()
+        st_lbl = "RAM pinned" if st == "ram" else "NVMe mmap"
+        return f"{lbl} · {st_lbl} (0 MiB GPU VRAM)"
+
+    engram_preview: Optional[str] = _format_engram_preview(default_engram_size, default_engram_storage)
 
     # Step 2 — 1-Keypress Quick Start vs Plain-English Customize
     setup_mode = "quick"
@@ -989,7 +908,8 @@ def run_setup_wizard(
             as_json=bool(args.json),
         )
 
-    chosen_engram = default_engram
+    chosen_engram_size = default_engram_size
+    chosen_engram_storage = default_engram_storage
     chosen_client = req_client if req_client is not None else "claude-code"
     if req_desktop_icon is not None:
         create_desktop_icon = bool(req_desktop_icon)
@@ -1000,47 +920,22 @@ def run_setup_wizard(
         create_desktop_icon = True
 
     if setup_mode == "customize" and not non_interactive:
-        # Knowledge pack picker (only for multi-edition packs)
-        if is_dsv4 and req_engram not in ("ram", "nvme", "none"):
-            e_choices = [
-                {
-                    "value": spec["id"],
-                    "label": f"{spec['id'].upper():<4} ({spec['size_label']})",
-                    "detail": spec["summary"],
-                    "badge": "Recommended" if spec["id"] == rec_tier else spec["ram_band"],
-                    "dim": False,
-                }
-                for spec in DEEPSEEK_V4_ENGRAM_SPECS
-            ]
-            picked_e = tui_select(
-                "Knowledge pack mode (0 MiB GPU VRAM):",
-                e_choices,
-                default_value=rec_tier,
+        render_step_indicator(3, 5, "Customize Settings", as_json=bool(args.json))
+        # Universal Knowledge Pack Size + Storage picker (for ALL Engram-capable models)
+        if has_optional_engram:
+            prompt_sz = norm_req_size not in ("none", "compact", "full") and norm_req_storage != "none"
+            prompt_st = norm_req_storage not in ("ram", "nvme", "none")
+            chosen_engram_size, chosen_engram_storage = prompt_engram_size_and_storage(
+                size_options=engram_size_options,
+                storage_options=ENGRAM_STORAGE_SPECS,
+                default_size=default_engram_size,
+                default_storage=(default_engram_storage if default_engram_storage in ("ram", "nvme") else "ram"),
+                prompt_size=prompt_sz,
+                prompt_storage=prompt_st,
                 input_fn=input_fn,
                 non_interactive=non_interactive,
                 as_json=bool(args.json),
             )
-            chosen_engram = picked_e if picked_e in ("ram", "nvme", "none") else rec_tier
-        elif not is_single_qwen8 and req_engram not in ("none", "full"):
-            e_choices = [
-                {
-                    "value": spec["id"],
-                    "label": f"{spec['id'].upper():<4} ({spec['size_label']})",
-                    "detail": spec["summary"],
-                    "badge": f"Recommended ({ram_disp} RAM)" if spec["id"] == rec_tier else spec["ram_band"],
-                    "dim": False,
-                }
-                for spec in ENGRAM_TIER_SPECS
-            ]
-            picked_e = tui_select(
-                "Optional CPU knowledge pack (0 MiB GPU VRAM):",
-                e_choices,
-                default_value=rec_tier,
-                input_fn=input_fn,
-                non_interactive=non_interactive,
-                as_json=bool(args.json),
-            )
-            chosen_engram = picked_e if picked_e in ("none", "full") else rec_tier
 
         if not is_dsv4:
             if not tui_confirm(
@@ -1100,26 +995,24 @@ def run_setup_wizard(
             )
             chosen_client = picked_c if any(picked_c == cid for cid, _ in CLIENT_CHOICES) else "claude-code"
 
+    chosen_engram = chosen_engram_storage if chosen_engram_size != "none" else "none"
+
     # Download & SHA-256 verification
-    base_gb = float(cat_spec["base_disk_gb"]) if cat_spec else 12.2
-    if is_dsv4:
-        tier_extra_gb = next((s["extra_gb"] for s in DEEPSEEK_V4_ENGRAM_SPECS if s["id"] == chosen_engram), 0.0)
-        est_need_gb = round(92.0 + tier_extra_gb, 1)
-    elif is_single_qwen8:
-        est_need_gb = base_gb
-    else:
-        tier_extra_gb = next((s["extra_gb"] for s in ENGRAM_TIER_SPECS if s["id"] == chosen_engram), 0.0)
-        est_need_gb = round(base_gb + tier_extra_gb, 1)
+    chosen_opt = next((o for o in engram_size_options if str(o["id"]) == chosen_engram_size), None)
+    tier_extra_gb = float((chosen_opt or {}).get("extra_gb") or 0.0)
+    est_need_gb = round((92.0 if is_dsv4 else base_gb) + tier_extra_gb, 1)
     download_info: Dict[str, Any] = {"skipped": bool(args.no_download), "files": []}
     if not args.no_download:
+        render_step_indicator(4, 5, "Download & Verify", as_json=bool(args.json))
         if disk_gb > 0.0 and disk_gb < est_need_gb:
             _p(f"\n[!] Warning: ~{est_need_gb:.1f} GB needed, {disk_gb:.1f} GB free at {model_dir}.")
-        _p(f"\nDownloading & SHA-256 verifying {repo_id} -> {model_dir} ...")
+        _p(f"Downloading & SHA-256 verifying {repo_id} -> {model_dir} ...")
         if download_fn is _download_and_verify_pack:
             download_info = _download_and_verify_pack(
                 repo_id,
                 model_dir,
                 chosen_engram,
+                engram_size=chosen_engram_size,
                 prefetched_tree=prefetched_tree,
                 as_json=bool(args.json),
             )
@@ -1135,6 +1028,7 @@ def run_setup_wizard(
     serve_cmd = build_serve_command(
         model_dir=model_dir,
         engram_tier=chosen_engram,
+        engram_size=chosen_engram_size,
         engram_device=engram_device,
         loop_escape=loop_escape,
         park_mode=park_mode,
@@ -1161,6 +1055,8 @@ def run_setup_wizard(
             "free_disk_gb": disk_gb,
             "recommended_repo": rec_repo,
             "recommended_engram": rec_tier,
+            "recommended_engram_size": rec_size,
+            "recommended_engram_storage": rec_storage,
         },
         "config": {
             "repo": repo_id,
@@ -1169,6 +1065,8 @@ def run_setup_wizard(
             "is_deepseek_v4": is_dsv4,
             "max_seq_len": eff_setup_max_seq_len,
             "engram": chosen_engram,
+            "engram_size": chosen_engram_size,
+            "engram_storage": chosen_engram,
             "engram_device": engram_device,
             "loop_escape": loop_escape,
             "park": park_mode,
@@ -1196,14 +1094,18 @@ def run_setup_wizard(
         summary["desktop_launcher"] = launcher_info
 
     # Ready Summary Card + Launch Confirmation
+    ready_engram_disp = (
+        f"{chosen_engram_size} ({chosen_engram})" if chosen_engram_size != "none" else "none"
+    )
     if args.json:
         print(json.dumps(summary, indent=2), flush=True)
     else:
+        render_step_indicator(5, 5, "Ready to Launch", as_json=False)
         render_ready_card(
             model_name=model_name,
             repo_id=repo_id,
             model_dir=str(model_dir),
-            engram_tier=chosen_engram,
+            engram_tier=ready_engram_disp,
             host=host,
             port=port,
             max_seq_len=eff_setup_max_seq_len,
@@ -1378,6 +1280,84 @@ def _inspect_g8d(path: str, as_json: bool = False) -> int:
     return _emit_inspect(summary, as_json)
 
 
+def resolve_serve_engram_options(
+    model_path: Optional[str],
+    *,
+    raw_engram: str = "auto",
+    raw_engram_size: str = "auto",
+    no_engram: bool = False,
+    interactive: Optional[bool] = None,
+    input_fn: Callable[[str], str] = input,
+    host_ram_gb: Optional[float] = None,
+) -> Tuple[str, str]:
+    """
+    Universal Engram Size + Storage resolver for `invram-run serve` across ALL Engram-capable packs
+    (DeepSeek-V4.1, Qwen4-35B-A3B 8GB/12GB, Qwen4-27B Coding Engram, etc.).
+    Returns `(engram_storage, engram_size)` (`ram|nvme|none|auto`, `none|compact|full|auto`).
+    """
+    norm_storage, norm_size = normalize_engram_flags(
+        raw_engram,
+        raw_engram_size,
+        disable_engram=no_engram,
+    )
+    eff_storage = norm_storage or "auto"
+    eff_size = norm_size or "auto"
+    if eff_storage == "none" or eff_size == "none":
+        return "none", "none"
+    if not model_path:
+        return eff_storage, eff_size
+
+    is_dsv4_serve = False
+    try:
+        from invram_run._engine.serving.deepseek_v4_loader import is_deepseek_v4_pack_path  # type: ignore
+
+        is_dsv4_serve = bool(is_deepseek_v4_pack_path(model_path))
+    except Exception:
+        is_dsv4_serve = False
+
+    detected_sizes = detect_local_pack_engram_sizes(model_path)
+    if not detected_sizes and not is_dsv4_serve:
+        return eff_storage, eff_size
+
+    size_options = build_engram_size_options(
+        detected_sizes=detected_sizes,
+        is_deepseek_v4=is_dsv4_serve,
+    )
+    if len(size_options) <= 1:
+        return eff_storage, eff_size
+
+    is_tty = bool(sys.stdin.isatty()) if interactive is None else bool(interactive)
+    needs_size_prompt = eff_size == "auto"
+    needs_storage_prompt = eff_storage == "auto"
+    if not is_tty or (not needs_size_prompt and not needs_storage_prompt):
+        return eff_storage, eff_size
+
+    ram_gb = float(host_ram_gb) if host_ram_gb is not None else 0.0
+    if ram_gb <= 0.0:
+        try:
+            doc = run_doctor()
+            ram_gb = float(doc.get("host_ram_gb") or 0.0)
+        except Exception:
+            ram_gb = 32.0
+    rec_sz, rec_st = recommend_universal_engram(
+        size_options=size_options,
+        host_ram_gb=ram_gb,
+        free_disk_gb=0.0,
+    )
+    chosen_sz, chosen_st = prompt_engram_size_and_storage(
+        size_options=size_options,
+        storage_options=ENGRAM_STORAGE_SPECS,
+        default_size=(eff_size if eff_size in ("none", "compact", "full") else (rec_sz if rec_sz != "none" else str(size_options[-1]["id"]))),
+        default_storage=(eff_storage if eff_storage in ("ram", "nvme") else (rec_st if rec_st in ("ram", "nvme") else "ram")),
+        prompt_size=needs_size_prompt,
+        prompt_storage=needs_storage_prompt,
+        input_fn=input_fn,
+        non_interactive=False,
+        as_json=False,
+    )
+    return chosen_st, chosen_sz
+
+
 def cli_main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="invram-run",
@@ -1405,9 +1385,16 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_set.add_argument(
         "--engram",
         type=str,
-        choices=("auto", "none", "full", "ram", "nvme"),
+        choices=("auto", "none", "ram", "nvme", "full", "compact", "1.9g", "512m"),
         default=None,
-        help="0 MiB VRAM Engram mode (Qwen4: none|full; DeepSeek-V4.1: ram|nvme|none)",
+        help="0 MiB GPU VRAM Engram storage mode (auto|ram|nvme|none; legacy full/compact aliases accepted)",
+    )
+    p_set.add_argument(
+        "--engram-size",
+        type=str,
+        choices=("auto", "none", "compact", "full"),
+        default=None,
+        help="Engram knowledge pack size (auto|none|compact|full; 0 MiB GPU VRAM)",
     )
     p_set.add_argument("--engram-device", type=str, choices=("cpu", "cuda"), default="cpu", help="Engram placement (default: cpu-pinned RAM; cuda optional on 16+ GB)")
     p_set.add_argument("--client", type=str, choices=tuple(c for c, _ in CLIENT_CHOICES), default=None, help="Client config snippet to print")
@@ -1473,9 +1460,16 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
     p_srv.add_argument(
         "--engram",
         type=str,
-        choices=("auto", "none", "full", "ram", "nvme"),
+        choices=("auto", "none", "ram", "nvme", "full", "compact", "1.9g", "512m"),
         default="auto",
-        help="0 MiB VRAM Engram mode (Qwen4: auto|none|full; DeepSeek-V4.1: ram|nvme|none)",
+        help="0 MiB GPU VRAM Engram storage mode (auto|ram|nvme|none; legacy full/compact aliases accepted)",
+    )
+    p_srv.add_argument(
+        "--engram-size",
+        type=str,
+        choices=("auto", "none", "compact", "full"),
+        default="auto",
+        help="Engram knowledge pack size (auto|none|compact|full; 0 MiB GPU VRAM)",
     )
     p_srv.add_argument(
         "--engram-device",
@@ -1603,65 +1597,40 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             parser.error(f"--loop-cliff-tokens must be >= 32, got {args.loop_cliff_tokens}")
         if args.max_seq_len is not None and int(args.max_seq_len) < 256:
             parser.error(f"--max-seq-len must be >= 256, got {args.max_seq_len}")
-        eff_engram = "none" if bool(args.no_engram) else str(args.engram)
-        is_dsv4_serve = False
-        if args.model:
-            try:
-                from invram_run._engine.serving.deepseek_v4_loader import is_deepseek_v4_pack_path  # type: ignore
-
-                is_dsv4_serve = bool(is_deepseek_v4_pack_path(args.model))
-            except Exception:
-                is_dsv4_serve = False
-        if is_dsv4_serve and eff_engram == "auto" and sys.stdin.isatty():
-            eff_engram = tui_select(
-                "DeepSeek-V4.1 Engram Mode (0 MiB VRAM):",
-                [
-                    {
-                        "value": "ram",
-                        "label": "RAM — CPU-pinned host memory (~24.3 GB)",
-                        "detail": "Fastest knowledge lookups via pre-warmed memory map (recommended on 64 GB+ RAM).",
-                        "badge": "★ FASTEST",
-                        "dim": False,
-                    },
-                    {
-                        "value": "nvme",
-                        "label": "NVMe — Direct SSD memory map (minimal RAM)",
-                        "detail": "Streams knowledge blocks directly from NVMe SSD for lower host RAM systems.",
-                        "badge": "LOW RAM",
-                        "dim": False,
-                    },
-                    {
-                        "value": "none",
-                        "label": "None — Zero-Engram fast bypass (0 GB RAM/NVMe)",
-                        "detail": "Skip external knowledge table completely (0 ms lookup overhead).",
-                        "badge": "0 GB",
-                        "dim": False,
-                    },
-                ],
-                default_value="ram",
-            )
-        eff_max_seq_len = int(args.max_seq_len) if args.max_seq_len is not None else None
-        state = LocalInferenceState(
-            model_path=args.model,
-            model_name=args.model_name,
-            upstream_url=args.upstream_url,
-            gear=args.gear,
-            ram_budget=args.ram_budget,
-            prefill_keep_ratio=args.prefill_keep,
-            presence_penalty=args.presence_penalty,
-            repetition_penalty=args.repetition_penalty,
-            enable_thinking=not bool(args.no_think),
-            loop_escape=args.loop_escape,
-            loop_cliff_tokens=int(args.loop_cliff_tokens),
-            disable_engram=bool(args.no_engram or eff_engram == "none"),
-            engram_tier=eff_engram,
-            engram_device=str(args.engram_device),
-            park_mode=args.park,
-            park_idle_seconds=float(args.park_idle_seconds),
-            max_seq_len=eff_max_seq_len,
-            kv_cache_dtype=str(args.kv_cache),
+        eff_engram_storage, eff_engram_size = resolve_serve_engram_options(
+            args.model,
+            raw_engram=str(args.engram),
+            raw_engram_size=str(args.engram_size),
+            no_engram=bool(args.no_engram),
         )
-        srv = make_invram_run_server(args.host, args.port, state)
+        eff_engram_disabled = bool(args.no_engram or eff_engram_storage == "none" or eff_engram_size == "none")
+        eff_engram = "none" if eff_engram_disabled else eff_engram_storage
+        eff_max_seq_len = int(args.max_seq_len) if args.max_seq_len is not None else None
+        boot_label = pathlib.Path(str(args.model)).name if args.model else str(args.model_name)
+        with boot_spinner(f"Loading {boot_label} into GPU VRAM & starting local server..."):
+            state = LocalInferenceState(
+                model_path=args.model,
+                model_name=args.model_name,
+                upstream_url=args.upstream_url,
+                gear=args.gear,
+                ram_budget=args.ram_budget,
+                prefill_keep_ratio=args.prefill_keep,
+                presence_penalty=args.presence_penalty,
+                repetition_penalty=args.repetition_penalty,
+                enable_thinking=not bool(args.no_think),
+                loop_escape=args.loop_escape,
+                loop_cliff_tokens=int(args.loop_cliff_tokens),
+                disable_engram=eff_engram_disabled,
+                engram_tier=eff_engram,
+                engram_size=("none" if eff_engram_disabled else eff_engram_size),
+                engram_storage=eff_engram,
+                engram_device=str(args.engram_device),
+                park_mode=args.park,
+                park_idle_seconds=float(args.park_idle_seconds),
+                max_seq_len=eff_max_seq_len,
+                kv_cache_dtype=str(args.kv_cache),
+            )
+            srv = make_invram_run_server(args.host, args.port, state)
         pub = state.g8d_meta.get("publisher") or "InVRAM Labs"
         vram_alloc_gib: Optional[float] = None
         try:

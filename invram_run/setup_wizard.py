@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import textwrap
@@ -55,6 +56,60 @@ def _short_gpu_name(gpu_name: str, max_len: int = 24) -> str:
         if s.startswith(prefix) and len(s) > max_len:
             s = s[len(prefix) :]
     return _truncate_clean(s, max_len)
+
+
+def _short_gpu_chip_label(gpu_name: str) -> str:
+    """Extract a crisp GPU chip label (e.g. '4060', '3060', 'PRO 6000', 'L40S') for fit badges."""
+    s = str(gpu_name or "").strip()
+    if not s or "no cuda" in s.lower() or s.lower() == "none":
+        return ""
+    m_pro = re.search(r"\bRTX\s+PRO\s+(\d{4})\b", s, re.IGNORECASE)
+    if m_pro:
+        return f"PRO {m_pro.group(1)}"
+    m_rtx = re.search(r"\b(?:RTX|GTX)\s*(\d{4}(?:\s*(?:Ti|SUPER))?)\b", s, re.IGNORECASE)
+    if m_rtx:
+        tag = re.sub(r"\s+", " ", m_rtx.group(1)).strip()
+        return tag if len(tag) <= 8 else tag.split()[0]
+    m_dc = re.search(r"\b(B200|B100|H200|H100|A100|A10G|A10|L40S|L40|L4|V100|T4)\b", s, re.IGNORECASE)
+    if m_dc:
+        return m_dc.group(1).upper()
+    return ""
+
+
+def format_step_indicator(step: int, total: int = 5, label: str = "", *, width: int = 80) -> str:
+    """Render a compact step-dot progress header (`● ○ ○ ○ ○  Step 1/5 · ...`) within `<= 80` cols."""
+    tot = max(1, int(total))
+    cur = max(1, min(int(step), tot))
+    dots = " ".join("●" if i <= cur else "○" for i in range(1, tot + 1))
+    suffix = f"Step {cur}/{tot}" + (f" · {label}" if label else "")
+    return _truncate_clean(f"{dots}  {suffix}", max(40, min(int(width), 80)))
+
+
+def render_step_indicator(
+    step: int,
+    total: int = 5,
+    label: str = "",
+    *,
+    as_json: bool = False,
+    width: Optional[int] = None,
+) -> str:
+    """Print the step-dot progress line using Rich when enabled, or clean plain text otherwise."""
+    cols = width if width is not None else get_terminal_width(80)
+    line = format_step_indicator(step, total=total, label=label, width=cols)
+    if as_json:
+        return line
+    use_rich = HAS_RICH and not os.environ.get("NO_COLOR") and os.environ.get("INVRAM_PLAIN_CLI") != "1"
+    if use_rich:
+        console = get_console()
+        dots_part, _, rest_part = line.partition("  ")
+        colored_dots = " ".join(
+            "[bright_cyan]●[/bright_cyan]" if ch == "●" else "[dim]○[/dim]"
+            for ch in dots_part.split()
+        )
+        console.print(f"\n{colored_dots}  [bold white]{rest_part}[/bold white]")
+    else:
+        print(f"\n{line}", flush=True)
+    return line
 
 
 def format_compact_header_lines(
@@ -140,8 +195,10 @@ def build_model_selector_items(
     *,
     vram_gb: float,
     rec_repo: str,
+    gpu_name: str = "",
 ) -> List[Dict[str, Any]]:
     """Convert `MODEL_CATALOG` entries into compact, 80-column-safe selector rows + rich detail cards."""
+    chip = _short_gpu_chip_label(gpu_name)
     items: List[Dict[str, Any]] = []
     for spec in catalog:
         repo = str(spec["repo"])
@@ -155,12 +212,17 @@ def build_model_selector_items(
         ctx_short = str(spec.get("context_short") or "1M ctx")
 
         if is_rec:
-            badge = "★ Recommended"
-            fit_note = (
-                f"Fits your {vram_gb:.1f} GB GPU — recommended for this card."
-                if vram_gb > 0
-                else "Recommended default for single-GPU local serving."
-            )
+            if chip and vram_gb > 0:
+                cand = f"★ [Fits your {chip}]"
+                badge = cand if len(cand) <= 20 else "★ Recommended"
+            else:
+                badge = "★ Recommended"
+            if vram_gb > 0 and chip:
+                fit_note = f"Fits your {chip} ({vram_gb:.1f} GB) — recommended for this card."
+            elif vram_gb > 0:
+                fit_note = f"Fits your {vram_gb:.1f} GB GPU — recommended for this card."
+            else:
+                fit_note = "Recommended default for single-GPU local serving."
         elif too_big:
             raw_tag = str(spec.get("needs_tag") or "").strip().rstrip("+")
             if raw_tag:
@@ -172,12 +234,17 @@ def build_model_selector_items(
                 need_label = f"{need_int} GB+"
             fit_note = f"Needs {need_label} VRAM (your GPU has {vram_gb:.1f} GB)."
         else:
-            badge = "Compatible"
-            fit_note = (
-                f"Fits your {vram_gb:.1f} GB GPU cleanly with zero layer offload."
-                if vram_gb > 0
-                else f"Targets {spec.get('vram_band', 'single NVIDIA GPU')}."
-            )
+            if chip and vram_gb > 0:
+                cand = f"[Fits your {chip}]"
+                badge = cand if len(cand) <= 18 else "Compatible"
+            else:
+                badge = "Compatible"
+            if vram_gb > 0 and chip:
+                fit_note = f"Fits your {chip} ({vram_gb:.1f} GB) cleanly with zero layer offload."
+            elif vram_gb > 0:
+                fit_note = f"Fits your {vram_gb:.1f} GB GPU cleanly with zero layer offload."
+            else:
+                fit_note = f"Targets {spec.get('vram_band', 'single NVIDIA GPU')}."
 
         items.append(
             {
@@ -214,8 +281,8 @@ def format_model_row_line(
     prefix = "❯ " if selected else ("  " if index is None else f"{index}. ")
     vram_col = f"{item['vram_short']:>7}"
     badge = str(item.get("badge") or "")
-    # Reserve space: prefix + name + 2 + vram(7) + 2 + badge(13)
-    badge_w = 13
+    # Reserve constant column widths across all rows so VRAM & badges align vertically
+    badge_w = 20
     name_w = max(18, max_row - len(prefix) - 2 - len(vram_col) - 2 - badge_w)
     name = _truncate_clean(str(item["short_name"]), name_w)
     line = f"{prefix}{name:<{name_w}}  {vram_col}  {badge:<{badge_w}}".rstrip()
@@ -265,7 +332,7 @@ def render_model_picker_snapshot(
     """Pure-function snapshot of the full model picker (rows + live detail card) for testing & fallback."""
     idx = max(0, min(int(selected_idx), max(0, len(items) - 1)))
     lines: List[str] = [
-        _truncate_clean("Step 1 · Choose a Local Model (↑/↓ arrows, Enter to select)", min(width, 80)),
+        format_step_indicator(1, 5, "Choose a Local Model (↑/↓, Enter)", width=width),
     ]
     for i, item in enumerate(items):
         lines.append(format_model_row_line(item, selected=(i == idx), width=width))
@@ -291,6 +358,7 @@ def select_model_interactive(
     *,
     vram_gb: float,
     rec_repo: str,
+    gpu_name: str = "",
     input_fn: Callable[[str], str] = input,
     non_interactive: bool = False,
     as_json: bool = False,
@@ -300,7 +368,7 @@ def select_model_interactive(
     Hermes / Claude Code-bar interactive model picker (`prompt_toolkit` live detail card on Up/Down).
     Automatically falls back to an 80-column-clean numbered prompt when non-TTY or custom `input_fn`.
     """
-    items = build_model_selector_items(catalog, vram_gb=vram_gb, rec_repo=rec_repo)
+    items = build_model_selector_items(catalog, vram_gb=vram_gb, rec_repo=rec_repo, gpu_name=gpu_name)
     if not items or non_interactive:
         return rec_repo
 
@@ -333,8 +401,9 @@ def select_model_interactive(
         def _get_formatted() -> List[Tuple[str, str]]:
             cur_cols = get_terminal_width(cols)
             idx = state["idx"]
+            step_hdr = format_step_indicator(1, 5, "Choose a Local Model", width=cur_cols)
             out: List[Tuple[str, str]] = [
-                ("class:title", _truncate_clean("▸ Step 1 · Choose a Local Model", min(cur_cols, 80)) + "\n"),
+                ("class:title", step_hdr + "\n"),
                 ("class:hint", "  Use ↑/↓ arrows to preview details, Enter to confirm\n\n"),
             ]
             for i, it in enumerate(items):
@@ -391,7 +460,7 @@ def select_model_interactive(
 
     # Clean non-TTY / custom input_fn fallback (strictly <= 80 columns)
     if not as_json:
-        print("\n" + _truncate_clean("Step 1 · Choose a Local Model:", min(cols, 80)), flush=True)
+        print("\n" + format_step_indicator(1, 5, "Choose a Local Model", width=cols), flush=True)
         for i, it in enumerate(items, start=1):
             print(format_model_row_line(it, selected=False, index=i, width=cols), flush=True)
         print("", flush=True)
@@ -442,6 +511,45 @@ def format_quickstart_summary_card(
     return out
 
 
+def build_quickstart_key_bindings(
+    state: Dict[str, int],
+    options: Sequence[Tuple[str, str, str]],
+) -> Any:
+    """Create `prompt_toolkit` key bindings for Quick-Start including direct `[c]` Customize hotkey."""
+    kb = KeyBindings()
+
+    @kb.add("up")
+    @kb.add("k")
+    def _up(event: Any) -> None:
+        state["idx"] = (state["idx"] - 1) % len(options)
+
+    @kb.add("down")
+    @kb.add("j")
+    def _down(event: Any) -> None:
+        state["idx"] = (state["idx"] + 1) % len(options)
+
+    @kb.add("enter")
+    def _enter(event: Any) -> None:
+        event.app.exit(result=options[state["idx"]][0])
+
+    @kb.add("1")
+    def _quick_hotkey(event: Any) -> None:
+        event.app.exit(result="quick")
+
+    @kb.add("c")
+    @kb.add("C")
+    @kb.add("2")
+    def _customize_hotkey(event: Any) -> None:
+        event.app.exit(result="customize")
+
+    @kb.add("c-c")
+    @kb.add("c-d")
+    def _abort(event: Any) -> None:
+        event.app.exit(exception=KeyboardInterrupt())
+
+    return kb
+
+
 def prompt_quickstart_or_customize(
     *,
     model_short: str,
@@ -455,7 +563,7 @@ def prompt_quickstart_or_customize(
 ) -> str:
     """
     1-keypress choice right after model selection:
-    Returns `"quick"` (default on Enter) or `"customize"`.
+    Returns `"quick"` (default on Enter) or `"customize"` (direct `[c]` hotkey or selection).
     """
     if non_interactive:
         return "quick"
@@ -469,41 +577,22 @@ def prompt_quickstart_or_customize(
         width=cols,
     )
     if not as_json:
-        print("", flush=True)
+        render_step_indicator(2, 5, "Quick Start or Customize", as_json=False, width=cols)
         for ln in card:
             print(ln, flush=True)
 
     options = [
         ("quick", "Quick Start with Recommended Defaults", "★ Recommended"),
-        ("customize", "Customize settings", ""),
+        ("customize", "[c] Customize settings", ""),
     ]
 
     if _can_use_interactive_pt(input_fn, as_json):
         state = {"idx": 0}
-        kb = KeyBindings()
-
-        @kb.add("up")
-        @kb.add("k")
-        def _up(event: Any) -> None:
-            state["idx"] = (state["idx"] - 1) % len(options)
-
-        @kb.add("down")
-        @kb.add("j")
-        def _down(event: Any) -> None:
-            state["idx"] = (state["idx"] + 1) % len(options)
-
-        @kb.add("enter")
-        def _enter(event: Any) -> None:
-            event.app.exit(result=options[state["idx"]][0])
-
-        @kb.add("c-c")
-        @kb.add("c-d")
-        def _abort(event: Any) -> None:
-            event.app.exit(exception=KeyboardInterrupt())
+        kb = build_quickstart_key_bindings(state, options)
 
         def _fmt() -> List[Tuple[str, str]]:
             out: List[Tuple[str, str]] = [
-                ("class:title", "▸ How would you like to proceed? (Enter for Quick Start)\n"),
+                ("class:title", _truncate_clean("▸ Press Enter for Quick Start, or [c] to Customize", min(cols, 80)) + "\n"),
             ]
             for i, (_val, lbl, bdg) in enumerate(options):
                 is_sel = i == state["idx"]
@@ -538,8 +627,206 @@ def prompt_quickstart_or_customize(
 
     if not as_json:
         print("  [1] Quick Start with Recommended Defaults [Recommended]", flush=True)
-        print("  [2] Customize settings", flush=True)
-    raw = input_fn("Choose [1-2] (default 1 - Quick Start): ").strip().lower()
+        print("  [c] Customize settings", flush=True)
+    raw = input_fn("Choose [Enter = Quick Start, c = Customize]: ").strip().lower()
     if raw in ("2", "c", "custom", "customize"):
         return "customize"
     return "quick"
+
+
+def format_engram_options_card(
+    title: str,
+    options: Sequence[Dict[str, Any]],
+    *,
+    selected_idx: int = 0,
+    recommended_id: str = "",
+    width: int = 80,
+) -> List[str]:
+    """Render an 80-column-safe plain-English option card for Engram Size or Engram Storage."""
+    box_w = max(54, min(int(width), 80))
+    inner = box_w - 4
+    hdr = f" {title.strip()} "
+    dashes_right = max(1, (box_w - 3) - len(hdr))
+    top = "╭─" + hdr + "─" * dashes_right + "╮"
+    bot = "╰" + "─" * (box_w - 2) + "╯"
+
+    idx = max(0, min(int(selected_idx), max(0, len(options) - 1)))
+    lines: List[str] = [top]
+    for i, opt in enumerate(options):
+        oid = str(opt["id"])
+        is_sel = i == idx
+        is_rec = oid == recommended_id
+        prefix = "❯ " if is_sel else f"{i + 1}. "
+        badge = "★ Recommended" if is_rec else str(opt.get("ram_band") or "")
+        lbl = str(opt.get("label") or oid)
+        row_txt = f"{prefix}{lbl}" + (f"  [{badge}]" if badge else "")
+        for wrapped in textwrap.wrap(row_txt, width=inner) or [row_txt[:inner]]:
+            lines.append(f"│ {wrapped:<{inner}} │")
+        summary = str(opt.get("summary") or "").strip()
+        if summary:
+            for wrapped in textwrap.wrap("   " + summary, width=inner):
+                lines.append(f"│ {wrapped:<{inner}} │")
+    lines.append(bot)
+    return lines
+
+
+def _select_engram_card(
+    *,
+    title: str,
+    options: Sequence[Dict[str, Any]],
+    default_id: str,
+    input_fn: Callable[[str], str] = input,
+    non_interactive: bool = False,
+    as_json: bool = False,
+    width: Optional[int] = None,
+) -> str:
+    """80-column plain-English arrow-key (or numbered fallback) selector for Engram Size / Storage."""
+    if not options:
+        return default_id
+    default_idx = next((i for i, o in enumerate(options) if str(o["id"]) == default_id), 0)
+    if non_interactive or len(options) == 1:
+        return str(options[default_idx]["id"])
+
+    cols = width if width is not None else get_terminal_width(80)
+
+    if _can_use_interactive_pt(input_fn, as_json):
+        state = {"idx": default_idx}
+        kb = KeyBindings()
+
+        @kb.add("up")
+        @kb.add("k")
+        def _up(event: Any) -> None:
+            state["idx"] = (state["idx"] - 1) % len(options)
+
+        @kb.add("down")
+        @kb.add("j")
+        def _down(event: Any) -> None:
+            state["idx"] = (state["idx"] + 1) % len(options)
+
+        @kb.add("enter")
+        def _enter(event: Any) -> None:
+            event.app.exit(result=str(options[state["idx"]]["id"]))
+
+        @kb.add("c-c")
+        @kb.add("c-d")
+        def _abort(event: Any) -> None:
+            event.app.exit(exception=KeyboardInterrupt())
+
+        def _fmt() -> List[Tuple[str, str]]:
+            cur_cols = get_terminal_width(cols)
+            card = format_engram_options_card(
+                title,
+                options,
+                selected_idx=state["idx"],
+                recommended_id=default_id,
+                width=cur_cols,
+            )
+            out: List[Tuple[str, str]] = [("class:hint", "  Use ↑/↓ arrows, Enter to confirm\n")]
+            for ci, ln in enumerate(card):
+                if ci == 0 or ci == len(card) - 1:
+                    out.append(("class:border", ln + "\n"))
+                elif "❯ " in ln:
+                    out.append(("class:selected", ln + "\n"))
+                else:
+                    out.append(("class:normal", ln + "\n"))
+            return out
+
+        pt_style = PTStyle.from_dict(
+            {
+                "hint": "fg:#94a3b8",
+                "border": "fg:#0284c7",
+                "selected": "fg:#22c55e bold",
+                "normal": "fg:#e2e8f0",
+            }
+        )
+        try:
+            app: Any = Application(
+                layout=Layout(Window(content=FormattedTextControl(_fmt), wrap_lines=False)),
+                key_bindings=kb,
+                style=pt_style,
+                full_screen=False,
+                erase_when_done=False,
+            )
+            res = app.run()
+            if res:
+                return str(res)
+            return str(options[default_idx]["id"])
+        except KeyboardInterrupt:
+            raise
+        except Exception:
+            pass
+
+    if not as_json:
+        for ln in format_engram_options_card(
+            title,
+            options,
+            selected_idx=default_idx,
+            recommended_id=default_id,
+            width=cols,
+        ):
+            print(ln, flush=True)
+
+    raw = input_fn(f"{title} [1-{len(options)}] (default {default_idx + 1}): ").strip().lower()
+    if not raw:
+        return str(options[default_idx]["id"])
+    if raw.isdigit() and 1 <= int(raw) <= len(options):
+        return str(options[int(raw) - 1]["id"])
+    for opt in options:
+        if raw == str(opt["id"]).lower():
+            return str(opt["id"])
+    return str(options[default_idx]["id"])
+
+
+def prompt_engram_size_and_storage(
+    *,
+    size_options: Sequence[Dict[str, Any]],
+    storage_options: Sequence[Dict[str, Any]],
+    default_size: str = "none",
+    default_storage: str = "ram",
+    prompt_size: bool = True,
+    prompt_storage: bool = True,
+    input_fn: Callable[[str], str] = input,
+    non_interactive: bool = False,
+    as_json: bool = False,
+    width: Optional[int] = None,
+) -> Tuple[str, str]:
+    """
+    Universal 80-column Engram Size + Storage picker for `invram-run setup` & `invram-run serve`.
+    Returns `(engram_size, engram_storage)` where storage is `"none"` iff `engram_size == "none"`.
+    """
+    valid_sizes = [str(o["id"]) for o in size_options]
+    eff_default_size = default_size if default_size in valid_sizes else (valid_sizes[0] if valid_sizes else "none")
+
+    if non_interactive or not valid_sizes or valid_sizes == ["none"]:
+        chosen_size = eff_default_size
+    elif prompt_size and len(size_options) > 1:
+        chosen_size = _select_engram_card(
+            title="Engram Knowledge Pack Size (0 MiB GPU VRAM)",
+            options=size_options,
+            default_id=eff_default_size,
+            input_fn=input_fn,
+            non_interactive=non_interactive,
+            as_json=as_json,
+            width=width,
+        )
+    else:
+        chosen_size = eff_default_size
+
+    if chosen_size == "none":
+        return "none", "none"
+
+    valid_storage = [str(o["id"]) for o in storage_options]
+    eff_default_storage = default_storage if default_storage in valid_storage else (valid_storage[0] if valid_storage else "ram")
+    if non_interactive or not prompt_storage or len(storage_options) <= 1:
+        return chosen_size, eff_default_storage
+
+    chosen_storage = _select_engram_card(
+        title="Engram Storage Mode (0 MiB GPU VRAM)",
+        options=storage_options,
+        default_id=eff_default_storage,
+        input_fn=input_fn,
+        non_interactive=non_interactive,
+        as_json=as_json,
+        width=width,
+    )
+    return chosen_size, chosen_storage

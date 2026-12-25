@@ -341,7 +341,23 @@ def build_serve_argv_from_profile(cfg: Dict[str, Any], *, open_browser: bool = T
         raise ValueError("Saved profile is missing 'model_dir'.")
 
     is_dsv4 = bool(cfg.get("is_deepseek_v4", False))
-    engram = str(cfg.get("engram") or ("ram" if is_dsv4 else "none"))
+    raw_engram = str(cfg.get("engram") or ("ram" if is_dsv4 else "none")).strip().lower()
+    raw_size = str(cfg.get("engram_size") or "").strip().lower()
+
+    # Backwards compatibility with pre-v0.2.20 profiles storing engram="full" without engram_size
+    if raw_engram == "full":
+        engram_storage = "ram"
+        engram_size = raw_size or "full"
+    elif raw_engram == "compact":
+        engram_storage = "ram"
+        engram_size = raw_size or "compact"
+    elif raw_engram in ("none", "off") or raw_size in ("none", "off"):
+        engram_storage = "none"
+        engram_size = "none"
+    else:
+        engram_storage = raw_engram
+        engram_size = raw_size or ("full" if engram_storage in ("ram", "nvme") else "none")
+
     engram_device = str(cfg.get("engram_device") or "cpu")
     loop_escape = str(cfg.get("loop_escape") or "rollback")
     park_mode = str(cfg.get("park") or "ram")
@@ -351,7 +367,17 @@ def build_serve_argv_from_profile(cfg: Dict[str, Any], *, open_browser: bool = T
     model_name = str(cfg.get("model_name") or "invram-g8d-local")
     max_seq_len = cfg.get("max_seq_len")
 
-    argv: List[str] = ["serve", "--model", model_dir, "--model-name", model_name, "--engram", engram]
+    argv: List[str] = [
+        "serve",
+        "--model",
+        model_dir,
+        "--model-name",
+        model_name,
+        "--engram",
+        engram_storage,
+        "--engram-size",
+        engram_size,
+    ]
     if not is_dsv4:
         if engram_device != "cpu":
             argv.extend(["--engram-device", engram_device])

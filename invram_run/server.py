@@ -170,6 +170,8 @@ class LocalInferenceState:
         loop_cliff_tokens: int = 4500,
         disable_engram: bool = False,
         engram_tier: str = "auto",
+        engram_size: str = "auto",
+        engram_storage: str = "auto",
         engram_device: str = "cpu",
         park_mode: str = "none",
         park_idle_seconds: float = 300.0,
@@ -181,8 +183,16 @@ class LocalInferenceState:
             raise ValueError(f"Unsupported gear={gear!r}; expected 'fast', 'auto', or 'deep'")
         if park_mode not in ("none", "ram"):
             raise ValueError(f"Unsupported park_mode={park_mode!r}; expected 'none' or 'ram'")
-        if str(engram_tier).strip().lower() not in ("auto", "none", "full", "off", "ram", "nvme"):
-            raise ValueError(f"Unsupported engram_tier={engram_tier!r}; expected auto|none|full|ram|nvme")
+        if str(engram_tier).strip().lower() not in (
+            "auto", "none", "off", "compact", "512m", "1.9g", "coding", "full", "ram", "nvme"
+        ):
+            raise ValueError(
+                f"Unsupported engram_tier={engram_tier!r}; expected auto|none|compact|full|ram|nvme"
+            )
+        if str(engram_size).strip().lower() not in ("auto", "none", "off", "compact", "512m", "1.9g", "coding", "full"):
+            raise ValueError(f"Unsupported engram_size={engram_size!r}; expected auto|none|compact|full")
+        if str(engram_storage).strip().lower() not in ("auto", "ram", "nvme", "none", "off"):
+            raise ValueError(f"Unsupported engram_storage={engram_storage!r}; expected auto|ram|nvme|none")
         if str(engram_device).strip().lower() not in ("cpu", "cuda"):
             raise ValueError(f"Unsupported engram_device={engram_device!r}; expected 'cpu' or 'cuda'")
         if prefill_keep_ratio is not None and not (0.0 < float(prefill_keep_ratio) <= 1.0):
@@ -221,8 +231,49 @@ class LocalInferenceState:
         self.last_loop_escape_stats: Dict[str, Any] = LoopEscapeStats(
             loop_escape_mode=self.loop_escape_mode
         ).as_dict()
-        self.disable_engram: bool = bool(disable_engram or str(engram_tier).strip().lower() in ("none", "off"))
-        self.engram_tier: str = "none" if self.disable_engram else str(engram_tier).strip().lower()
+        try:
+            from invram_run._engine.layers.modular_engram import resolve_universal_engram_config  # type: ignore
+        except ImportError:
+            try:
+                from invram_pro.layers.modular_engram import resolve_universal_engram_config  # type: ignore
+            except ImportError:
+                def resolve_universal_engram_config(  # type: ignore[misc]
+                    *,
+                    engram_tier: Optional[str] = "auto",
+                    engram_size: Optional[str] = "auto",
+                    engram_storage: Optional[str] = "auto",
+                    disable_engram: bool = False,
+                ) -> Dict[str, str]:
+                    rt = str(engram_tier or "auto").strip().lower()
+                    rs = str(engram_size or "auto").strip().lower()
+                    rst = str(engram_storage or "auto").strip().lower()
+                    if disable_engram or rt in ("none", "off") or rs in ("none", "off") or rst in ("none", "off"):
+                        return {"size": "none", "storage": "none", "legacy_tier": "none"}
+                    stor = rst if rst != "auto" else (rt if rt in ("ram", "nvme") else "auto")
+                    if rs != "auto":
+                        sz = "compact" if rs in ("compact", "512m", "1.9g", "coding") else ("full" if rs == "full" else "auto")
+                        lt = "512m" if rs == "512m" else ("1.9g" if sz == "compact" else ("full" if sz == "full" else "auto"))
+                    elif rt in ("compact", "512m", "1.9g", "coding", "full"):
+                        sz = "full" if rt == "full" else "compact"
+                        lt = "512m" if rt == "512m" else ("1.9g" if sz == "compact" else "full")
+                        if stor == "auto":
+                            stor = "ram"
+                    else:
+                        sz, lt = "auto", "auto"
+                    return {"size": sz, "storage": stor, "legacy_tier": lt}
+
+        _eng_cfg = resolve_universal_engram_config(
+            engram_tier=engram_tier,
+            engram_size=engram_size,
+            engram_storage=engram_storage,
+            disable_engram=disable_engram,
+        )
+        self.disable_engram: bool = bool(disable_engram or _eng_cfg["size"] == "none" or _eng_cfg["storage"] == "none")
+        self.engram_size: str = "none" if self.disable_engram else _eng_cfg["size"]
+        self.engram_storage: str = "none" if self.disable_engram else _eng_cfg["storage"]
+        self.engram_tier: str = "none" if self.disable_engram else (
+            _eng_cfg["legacy_tier"] if _eng_cfg["legacy_tier"] != "auto" else self.engram_storage
+        )
         self.engram_device: str = str(engram_device).strip().lower()
         self.tablefree: bool = bool(self.disable_engram)
         self.park_mode: str = str(park_mode)
@@ -265,7 +316,11 @@ class LocalInferenceState:
                         "publisher": ds_info.get("publisher", "InVRAM Labs"),
                     }
                 self.engram_tier = resolve_deepseek_v4_engram_mode(
-                    "none" if self.disable_engram else engram_tier
+                    "none" if self.disable_engram else (self.engram_storage if self.engram_storage != "auto" else engram_tier)
+                )
+                self.engram_storage = self.engram_tier
+                self.engram_size = "none" if self.engram_tier == "none" else (
+                    self.engram_size if self.engram_size != "auto" else "full"
                 )
                 self.tablefree = self.engram_tier == "none"
                 if model_name == "invram-g8d-local":
@@ -331,17 +386,32 @@ class LocalInferenceState:
                 self.pack_dir = pathlib.Path(qd_info["pack_dir"])
                 self.g8d_path = pathlib.Path(qd_info["g8d_path"])
                 self.g8d_meta = dict(qd_info.get("metadata") or {})
+                qd_engram_tiers = list(qd_info.get("engram_tiers") or [])
+                qd_has_engram = bool(qd_info.get("has_engram", False))
                 self.pack_info = {
                     "has_g8d": True,
                     "has_config": True,
                     "has_tokenizer": bool(qd_info.get("has_tokenizer", False)),
-                    "tablefree": True,
-                    "engram_tiers": [],
+                    "tablefree": bool(self.disable_engram or (not qd_has_engram)),
+                    "engram_tiers": qd_engram_tiers,
+                    "engram_sizes": list(qd_info.get("engram_sizes") or (["none", "compact"] if qd_has_engram else ["none"])),
+                    "has_engram": qd_has_engram,
                     "has_engram_int4": False,
                     "has_vision": False,
                     "has_mixed_experts": False,
                     "has_drafter": bool(qd_info.get("has_mtp", False)),
                 }
+                self.tablefree = bool(self.pack_info["tablefree"])
+                if not qd_has_engram or self.disable_engram:
+                    self.engram_size = "none"
+                    self.engram_storage = "none"
+                    self.engram_tier = "none"
+                else:
+                    if self.engram_size == "auto":
+                        self.engram_size = "compact"
+                    if self.engram_storage == "auto":
+                        self.engram_storage = "ram"
+                    self.engram_tier = "1.9g" if self.engram_size == "compact" else self.engram_size
                 if model_name == "invram-g8d-local":
                     self.model_name = self.pack_dir.name if self.model_path.is_dir() else self.g8d_path.stem
                 if load_native_weights and self._generate_fn is None and self.upstream_url is None:
@@ -350,7 +420,15 @@ class LocalInferenceState:
                         kv_mode="k4v2",
                         hot_vram_budget_gb=0.05,
                         default_enable_thinking=self.enable_thinking,
+                        disable_engram=self.disable_engram,
+                        engram_size=self.engram_size,
+                        engram_storage=self.engram_storage,
+                        engram_device=self.engram_device,
                     )
+                    self.engram_size = str(getattr(self._native_runtime, "engram_size", self.engram_size))
+                    self.engram_storage = str(getattr(self._native_runtime, "engram_storage", self.engram_storage))
+                    self.engram_tier = str(getattr(self._native_runtime, "engram_tier", self.engram_tier))
+                    self.tablefree = bool(self.engram_size == "none")
                     self._generate_fn = self._native_runtime.generate_stream
             elif is_mistral5_nano_g8d is not None and is_mistral5_nano_g8d(self.model_path):
                 if max_seq_len is None:
@@ -417,12 +495,16 @@ class LocalInferenceState:
                             default_loop_cliff_tokens=self.loop_cliff_tokens,
                             disable_engram=self.disable_engram,
                             engram_tier=self.engram_tier,
+                            engram_size=self.engram_size,
+                            engram_storage=self.engram_storage,
                             engram_device=self.engram_device,
                             park_mode=self.park_mode,
                         )
                         self.prefill_keep_ratio = float(self._native_runtime.prefill_keep_ratio)
                         self.tablefree = bool(self._native_runtime.tablefree)
                         self.engram_tier = str(getattr(self._native_runtime, "engram_tier", self.engram_tier))
+                        self.engram_size = str(getattr(self._native_runtime, "engram_size", self.engram_size))
+                        self.engram_storage = str(getattr(self._native_runtime, "engram_storage", self.engram_storage))
                         self._generate_fn = self._native_runtime.generate_stream
 
         if self.park_mode == "ram" and self.park_idle_seconds > 0.0 and self._native_runtime is not None:
@@ -662,6 +744,8 @@ class LocalInferenceState:
             "enable_thinking": self.enable_thinking,
             "loop_escape_mode": self.loop_escape_mode,
             "engram_tier": self.engram_tier,
+            "engram_size": self.engram_size,
+            "engram_storage": self.engram_storage,
             "engram_device": self.engram_device,
             "native_runtime_loaded": rt is not None,
             "prefix_ring_sessions": len(self.prefix_ring),
@@ -841,8 +925,11 @@ def make_invram_run_server(
                         "pack_dir": str(state.pack_dir) if state.pack_dir else None,
                         "g8d_file": str(state.g8d_path) if state.g8d_path else None,
                         "engram_tier": state.engram_tier,
+                        "engram_size": state.engram_size,
+                        "engram_storage": state.engram_storage,
                         "engram_device": state.engram_device,
                         "engram_tiers_available": list(state.pack_info.get("engram_tiers") or []),
+                        "engram_sizes_available": list(state.pack_info.get("engram_sizes") or []),
                         "has_engram_int4": bool(state.pack_info.get("has_engram_int4")),
                         "has_config": bool(state.pack_info.get("has_config")),
                         "has_tokenizer": bool(state.pack_info.get("has_tokenizer")),

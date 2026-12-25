@@ -15,6 +15,7 @@ from unittest import mock
 from invram_run import cli as run_cli
 from invram_run import launcher as run_launcher
 from invram_run import setup_wizard as sw
+from invram_run import tui as run_tui
 
 
 def _make_setup_args(**overrides: Any) -> argparse.Namespace:
@@ -296,13 +297,165 @@ def test_svg_icon_is_self_contained_zero_cdn() -> None:
     assert "<script" not in svg.lower()
 
 
+def test_tui_polish_step_dots_gpu_fit_badge_c_hotkey_and_boot_spinner() -> None:
+    """Verify v0.2.20 TUI polish: step dots, [Fits your 4060] badge, direct [c] hotkey, and Rich boot spinner."""
+    # 1) Step dots across Steps 1..5 strictly <= 80 cols
+    s1 = sw.format_step_indicator(1, 5, "Choose a Local Model", width=80)
+    s2 = sw.format_step_indicator(2, 5, "Quick Start or Customize", width=80)
+    s5 = sw.format_step_indicator(5, 5, "Ready to Launch", width=80)
+    assert s1.startswith("● ○ ○ ○ ○  Step 1/5")
+    assert s2.startswith("● ● ○ ○ ○  Step 2/5")
+    assert s5.startswith("● ● ● ● ●  Step 5/5")
+    for s in (s1, s2, s5):
+        assert len(s) <= 80
+
+    # 2) [Fits your 4060] GPU-name badge + 80-col row discipline
+    assert sw._short_gpu_chip_label("NVIDIA GeForce RTX 4060 Laptop GPU") == "4060"
+    assert sw._short_gpu_chip_label("NVIDIA RTX PRO 6000 Blackwell") == "PRO 6000"
+    assert sw._short_gpu_chip_label("Tesla V100-PCIE-32GB") == "V100"
+    assert sw._short_gpu_chip_label("No CUDA GPU detected") == ""
+
+    rec_repo = run_cli.recommend_model_repo(8.0, 32.0)
+    items_4060 = sw.build_model_selector_items(
+        run_cli.MODEL_CATALOG,
+        vram_gb=8.0,
+        rec_repo=rec_repo,
+        gpu_name="NVIDIA GeForce RTX 4060 Laptop GPU",
+    )
+    by_id = {it["id"]: it for it in items_4060}
+    assert "[Fits your 4060]" in by_id["qwen4-8gb"]["badge"]
+    assert by_id["qwen4-12gb"]["badge"] == "Needs 12 GB"
+    for idx in range(len(items_4060)):
+        row = sw.format_model_row_line(items_4060[idx], selected=(idx == 0), width=80)
+        assert len(row) <= 74, f"4060 row exceeded 74 chars ({len(row)}): {row!r}"
+    snap = sw.render_model_picker_snapshot(items_4060, selected_idx=0, width=80)
+    assert snap[0].startswith("● ○ ○ ○ ○")
+    assert any("[Fits your 4060]" in ln for ln in snap)
+    for ln in snap:
+        assert len(ln) <= 80, f"4060 snapshot line exceeded 80 cols ({len(ln)}): {ln!r}"
+
+    # 3) Direct [c] Quick-Start hotkey (interactive keybindings AND non-TTY fallback)
+    if sw.HAS_PROMPT_TOOLKIT:
+        state = {"idx": 0}
+        opts = [("quick", "Quick Start", "★ Recommended"), ("customize", "[c] Customize settings", "")]
+        kb = sw.build_quickstart_key_bindings(state, opts)
+        c_bindings = kb.get_bindings_for_keys(("c",))
+        assert c_bindings, "Expected direct 'c' hotkey binding in Quick-Start key bindings"
+        exited: List[Any] = []
+        fake_event = mock.MagicMock()
+        fake_event.app.exit.side_effect = lambda result=None, exception=None: exited.append(result)
+        c_bindings[0].handler(fake_event)
+        assert exited == ["customize"]
+
+    mode_c = sw.prompt_quickstart_or_customize(
+        model_short="Qwen4-35B-A3B (8 GB)",
+        engram_summary="Self-contained single file",
+        input_fn=lambda _p: "c",
+        as_json=True,
+    )
+    assert mode_c == "customize"
+
+    # 4) Rich boot spinner: uses console.status in Rich TTY, plain fallback otherwise, silent in JSON
+    ran = []
+    fake_console = mock.MagicMock()
+    fake_status_cm = mock.MagicMock()
+    fake_console.status.return_value = fake_status_cm
+    with mock.patch.object(run_tui, "_use_rich", return_value=True), \
+         mock.patch.object(run_tui, "_is_tty", return_value=True), \
+         mock.patch.object(run_tui, "get_console", return_value=fake_console):
+        with run_tui.boot_spinner("Loading test model..."):
+            ran.append("tty")
+    assert ran == ["tty"]
+    fake_console.status.assert_called_once()
+    assert fake_console.status.call_args.kwargs.get("spinner") == "dots"
+
+    with run_tui.boot_spinner("Loading silent...", as_json=True):
+        ran.append("json")
+    assert ran == ["tty", "json"]
+
+
+def test_universal_engram_size_and_storage_switch_setup_serve_and_launcher() -> None:
+    """Verify Universal Engram Size + Storage cards (<= 80 cols), serve prompt (non-DeepSeek), & launcher persistence."""
+    # 1) 80-col TUI card widths for both Size and Storage
+    q12_opts = run_cli.build_engram_size_options(spec=run_cli.get_catalog_spec("qwen4-12gb"), detected_sizes=["compact"])
+    assert [o["id"] for o in q12_opts] == ["none", "full", "compact"]
+    for ln in sw.format_engram_options_card("Engram Knowledge Pack Size (0 MiB GPU VRAM)", q12_opts, selected_idx=1, recommended_id="full", width=80):
+        assert len(ln) <= 80, f"Engram size card exceeded 80 cols ({len(ln)}): {ln!r}"
+    for ln in sw.format_engram_options_card("Engram Storage Mode (0 MiB GPU VRAM)", run_cli.ENGRAM_STORAGE_SPECS, selected_idx=0, recommended_id="ram", width=80):
+        assert len(ln) <= 80, f"Engram storage card exceeded 80 cols ({len(ln)}): {ln!r}"
+
+    # 2) Setup Customize picks Full + NVMe mmap -> persisted into profile.json & reconstructed by launcher.py
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        prof_path = tmp / "profile.json"
+        # Model 2 (qwen4-12gb), 'c' (Customize), Engram Size '2' (Full), Engram Storage '2' (NVMe),
+        # loop 'y', park 'y', port '8088', desktop_icon 'n', client '1'
+        answers = iter(["2", "c", "2", "2", "y", "y", "8088", "n", "1"])
+        rc, summary = run_cli.run_setup_wizard(
+            _make_setup_args(desktop_icon=None),
+            input_fn=lambda _p: next(answers),
+            doctor_fn=lambda: {"host_ram_gb": 32.0, "vram_gb": 12.0, "gpus": [{"name": "RTX 3060 12GB"}]},
+            profile_path=prof_path,
+        )
+        assert rc == 0
+        assert summary["config"]["engram_size"] == "full"
+        assert summary["config"]["engram"] == "nvme"
+        assert summary["config"]["engram_storage"] == "nvme"
+        assert "--engram nvme --engram-size full" in summary["serve_command"]
+
+        saved = json.loads(prof_path.read_text(encoding="utf-8"))
+        assert saved["engram"] == "nvme"
+        assert saved["engram_size"] == "full"
+        argv = run_launcher.build_serve_argv_from_profile(saved, open_browser=True)
+        assert "--engram" in argv and argv[argv.index("--engram") + 1] == "nvme"
+        assert "--engram-size" in argv and argv[argv.index("--engram-size") + 1] == "full"
+
+        # Legacy pre-v0.2.20 profile with engram="full" still normalizes cleanly to --engram ram --engram-size full
+        legacy_argv = run_launcher.build_serve_argv_from_profile(
+            {"model_dir": str(tmp / "q12"), "engram": "full"},
+            open_browser=False,
+        )
+        assert legacy_argv[legacy_argv.index("--engram") + 1] == "ram"
+        assert legacy_argv[legacy_argv.index("--engram-size") + 1] == "full"
+
+        # 3) Universal `serve` prompt works on NON-DeepSeek packs (e.g. Qwen4-27B Coding Engram dir!)
+        coding_pack = tmp / "qwen4_27b_coding"
+        coding_pack.mkdir()
+        (coding_pack / "engram_coding_1.9g.bin").write_bytes(b"ENG")
+        (coding_pack / "engram_coding_1.9g_meta.json").write_text("{}", encoding="utf-8")
+        serve_answers = iter(["2", "2"])  # Size=2 (compact), Storage=2 (nvme)
+        st, sz = run_cli.resolve_serve_engram_options(
+            str(coding_pack),
+            raw_engram="auto",
+            raw_engram_size="auto",
+            interactive=True,
+            input_fn=lambda _p: next(serve_answers),
+            host_ram_gb=32.0,
+        )
+        assert (st, sz) == ("nvme", "compact")
+
+        # Selecting Size=1 (None) skips the Storage prompt cleanly
+        serve_none = iter(["1"])
+        st2, sz2 = run_cli.resolve_serve_engram_options(
+            str(coding_pack),
+            raw_engram="auto",
+            raw_engram_size="auto",
+            interactive=True,
+            input_fn=lambda _p: next(serve_none),
+            host_ram_gb=32.0,
+        )
+        assert (st2, sz2) == ("none", "none")
+
+
 def main() -> None:
     test_80_column_header_rows_and_detail_cards_never_clip()
     test_quickstart_and_customize_wizard_flows_plain_english()
     test_desktop_launcher_sandbox_linux_windows_macos()
     test_invram_launch_already_running_vs_cold_start_and_missing_profile()
     test_svg_icon_is_self_contained_zero_cdn()
-    print("ALL 5 LAUNCHER AND 80-COL TUI TESTS PASSED!")
+    test_tui_polish_step_dots_gpu_fit_badge_c_hotkey_and_boot_spinner()
+    test_universal_engram_size_and_storage_switch_setup_serve_and_launcher()
+    print("ALL 7 LAUNCHER AND 80-COL TUI TESTS PASSED!")
 
 
 if __name__ == "__main__":

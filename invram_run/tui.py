@@ -3,11 +3,12 @@
 """Unified InVRAM Labs CLI/TUI theme (`rich` + `questionary` with automatic plain-text fallback)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pathlib
 import sys
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 try:
     from rich.console import Console
@@ -60,6 +61,21 @@ def get_console() -> Any:
     if not HAS_RICH:
         return None
     return Console(highlight=False)
+
+
+@contextlib.contextmanager
+def boot_spinner(message: str, *, as_json: bool = False) -> Iterator[None]:
+    """Show a Rich boot spinner while loading model weights into VRAM, with clean plain fallback."""
+    if as_json:
+        yield
+        return
+    if _use_rich(as_json) and _is_tty():
+        console = get_console()
+        with console.status(f"[bold cyan]{rich_escape(message)}[/bold cyan]", spinner="dots"):
+            yield
+        return
+    print(f"[invram-run] {message}", flush=True)
+    yield
 
 
 def _q_style() -> Any:

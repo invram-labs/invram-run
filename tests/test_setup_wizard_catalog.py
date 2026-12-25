@@ -131,16 +131,18 @@ def test_setup_wizard_auto_recommends_by_vram() -> None:
     assert s8["config"]["repo"] == run_cli.QWEN4_8GB_HF_REPO
     assert s8["config"]["engram"] == "none"
 
-    # 12 GB GPU -> Qwen4-35B-A3B-Gauss8D-12GB-1M (32 GB RAM -> full)
+    # 12 GB GPU -> Qwen4-35B-A3B-Gauss8D-12GB-1M (32 GB RAM -> full size, ram storage)
     rc, s12 = run_cli.run_setup_wizard(
         _make_args(yes=True, repo=None),
         doctor_fn=lambda: {"host_ram_gb": 32.0, "vram_gb": 12.0, "gpus": [{"name": "RTX 3060 12GB"}]},
     )
     assert rc == 0
     assert s12["config"]["repo"] == run_cli.DEFAULT_HF_REPO
-    assert s12["config"]["engram"] == "full"
+    assert s12["config"]["engram_size"] == "full"
+    assert s12["config"]["engram"] == "ram"
+    assert s12["config"]["engram_storage"] == "ram"
 
-    # 96 GB GPU -> DeepSeek-V4.1-Flash-1214-MaxCrush-96GB (128 GB RAM -> ram)
+    # 96 GB GPU -> DeepSeek-V4.1-Flash-1214-MaxCrush-96GB (128 GB RAM -> full + ram)
     rc, s96 = run_cli.run_setup_wizard(
         _make_args(yes=True, repo=None),
         doctor_fn=lambda: {"host_ram_gb": 128.0, "vram_gb": 96.0, "gpus": [{"name": "RTX PRO 6000 96GB"}]},
@@ -148,9 +150,10 @@ def test_setup_wizard_auto_recommends_by_vram() -> None:
     assert rc == 0
     assert s96["config"]["repo"] == run_cli.DEEPSEEK_V4_HF_REPO
     assert s96["config"]["is_deepseek_v4"] is True
+    assert s96["config"]["engram_size"] in ("full", "none")
 
     # Interactive picker: 12 GB user chooses [1] Qwen4 8 GB v1.2 -> skips Engram prompt cleanly
-    answers = iter(["1", "", "", ""])  # model=1, loop=Y, park=Y, port=8088
+    answers = iter(["1", "", "", ""])  # model=1, quick-start=Enter
     rc, si = run_cli.run_setup_wizard(
         _make_args(yes=False, repo=None),
         input_fn=lambda _p: next(answers),
@@ -159,6 +162,37 @@ def test_setup_wizard_auto_recommends_by_vram() -> None:
     assert rc == 0
     assert si["config"]["repo"] == run_cli.QWEN4_8GB_HF_REPO
     assert si["config"]["engram"] == "none"
+    assert si["config"]["engram_size"] == "none"
+
+
+def test_universal_engram_catalog_unreleased_schema_and_coding_engram_files() -> None:
+    """Verify qwen4-8gb readiness, unreleased Qwen4-27B Coding schema, and Coding Engram file selection."""
+    # Unreleased schema exists and is NOT leaked into public MODEL_CATALOG
+    assert "qwen4-27b-coding-devedition" in run_cli.UNRELEASED_MODEL_SCHEMAS
+    coding_schema = run_cli.UNRELEASED_MODEL_SCHEMAS["qwen4-27b-coding-devedition"]
+    assert coding_schema["published"] is False
+    assert coding_schema["repo"] is None
+    assert coding_schema["engram_sizes"] == ("none", "compact")
+    assert all(m["id"] != "qwen4-27b-coding-devedition" for m in run_cli.MODEL_CATALOG)
+
+    # qwen4-8gb has ready_engram_sizes so flipping single_edition_no_engram=False works cleanly
+    q8_spec = run_cli.get_catalog_spec("qwen4-8gb")
+    assert q8_spec is not None
+    assert q8_spec["ready_engram_sizes"] == ("none", "compact", "full")
+
+    # Compact Coding Engram sidecars (`engram_coding_1.9g.bin` + meta) detected and selected cleanly
+    coding_tree = [
+        {"type": "file", "path": "config.json", "size": 2048},
+        {"type": "file", "path": "Qwen4-27B-Coding.g8d", "size": 12000000000},
+        {"type": "file", "path": "engram_coding_1.9g.bin", "size": 1900000000},
+        {"type": "file", "path": "engram_coding_1.9g_meta.json", "size": 4096},
+    ]
+    assert run_cli.detect_repo_tree_engram_sizes(coding_tree) == ["compact"]
+    sel_compact = {x["path"] for x in run_cli._select_repo_files(coding_tree, "ram", engram_size="compact")}
+    assert "engram_coding_1.9g.bin" in sel_compact
+    assert "engram_coding_1.9g_meta.json" in sel_compact
+    sel_none = {x["path"] for x in run_cli._select_repo_files(coding_tree, "none", engram_size="none")}
+    assert "engram_coding_1.9g.bin" not in sel_none
 
 
 def main() -> None:
@@ -166,7 +200,8 @@ def main() -> None:
     test_select_repo_files_includes_encoding_and_ed25519_sig()
     test_download_handles_binary_sha256sums_sig()
     test_setup_wizard_auto_recommends_by_vram()
-    print("ALL 4 SETUP WIZARD CATALOG TESTS PASSED!")
+    test_universal_engram_catalog_unreleased_schema_and_coding_engram_files()
+    print("ALL 5 SETUP WIZARD CATALOG TESTS PASSED!")
 
 
 if __name__ == "__main__":

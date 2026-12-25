@@ -1,8 +1,8 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.19`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.20`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
-Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Qwen4-27B-Dense` (Dense 27B + 1M context + MTP), `Muse-Glimmer-1.5-30B` (Dense 30B + 1M context + on-demand Image & Video vision), and `Qwen4-35B-A3B` in `8–12 GB` VRAM up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
+Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Qwen4-27B-Dense` (Dense 27B + 1M context + MTP + optional `0 MiB`-VRAM Coding Engram), `Muse-Glimmer-1.5-30B` (Dense 30B + 1M context + on-demand Image & Video vision), `Qwen4-35B-A3B` (`8–12 GB`), and `Mistral 5 Nano` (`95B-A7B` + on-demand Vision on `1× 24 GB`) up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
 
 ## Supported Single-GPU Releases
 
@@ -18,7 +18,7 @@ Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal 
 
 **Fastest install (recommended — avoids silent 60s `pip` wheel unpack delays):**
 ```bash
-uv pip install invram-run && invram-run setup
+uv pip install -U invram-run && invram-run setup
 ```
 
 **Standard `pip` fallback:**
@@ -26,12 +26,28 @@ uv pip install invram-run && invram-run setup
 pip install -U invram-run && invram-run setup
 ```
 
-`invram-run` bundles `hf-xet` and `huggingface-hub` automatically for fast multi-stream Hugging Face downloads (no extra install required). `invram-run setup` opens a clean 80-column-friendly interactive wizard that detects your GPU/RAM/disk, previews live model details as you arrow up/down, offers a **1-keypress Quick Start with Recommended Defaults**, creates a **Desktop Icon / App Launcher** (Linux/Windows/macOS), and saves your profile so you never have to memorize CLI flags:
+`invram-run` bundles `hf-xet`, `huggingface-hub`, `pillow`, and `mistral-common` automatically (no extra install required). `invram-run setup` opens a clean 80-column-friendly 5-step interactive wizard (`● ○ ○ ○ ○`) that detects your GPU/RAM/disk, tags compatible packs with your GPU chip (`[Fits your 4060]`), previews live model details as you arrow up/down, offers a **1-keypress Quick Start** (or `[c]` to customize **Universal Engram Size** `None / Compact / Full` and **Storage** `RAM pinned / NVMe SSD mmap`), creates a **Desktop Icon / App Launcher** (Linux/Windows/macOS), and saves your profile so you never have to memorize CLI flags:
 
 ```bash
 # Launch your saved model and open the offline Web Dashboard in 1 command (or double-click the InVRAM Desktop Icon):
 invram-run launch
 ```
+
+### 2-Command Direct Serve Quickstarts (`v0.2.20`)
+
+**A. `Qwen4-27B` (`12 GB` GPU · `1M` Context + Optional `1.9 GB` Coding Engram at `0 MiB` GPU VRAM):**
+```bash
+hf download InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M --local-dir ./qwen4-27b-12gb-1m
+invram-run serve --model ./qwen4-27b-12gb-1m --engram ram --engram-size auto --port 8088 --open
+```
+
+**B. `Mistral 5 Nano` (`95.2B-A7B` MoE + Vision · `1× 24 GB` GPU, `0.0 MiB` idle Vision):**
+```bash
+hf download InVRAM-Labs/Mistral-5-Nano-95B-A7B-Gauss8D-24GB --local-dir ./mistral5-nano-24gb
+invram-run serve --model ./mistral5-nano-24gb --port 8088 --open
+```
+
+> **Universal Engram Size + Storage Switch (`v0.2.20`):** Any Engram-capable pack supports `--engram-size {auto,none,compact,full}` paired with `--engram {auto,ram,nvme,none}` (`ram` pins the knowledge table in host RAM for fastest lookups; `nvme` streams via SSD mmap for minimal host RAM; `0 MiB` GPU VRAM in both modes). Running `invram-run serve --model <dir>` interactively in a terminal lets you pick both from clean 80-column cards.
 
 > **Pascal / Tesla P40 (`sm_61`) Note:** PyTorch `2.7+` dropped `sm_61`, so install PyTorch `2.6.0` (`cu124` or `cu121`) first:
 > `pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124 && pip install -U invram-run`
@@ -68,7 +84,6 @@ invram-run serve --model ./qwen4-27b-12gb-1m --port 8088 --open
 
 **4. `Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (`9.17–11.30 GiB` · Dense `30B` + Image/Video Vision):**
 ```bash
-pip install pillow
 hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M --local-dir ./muse-glimmer-12gb-1m
 invram-run serve --model ./muse-glimmer-12gb-1m --port 8088 --open
 ```
@@ -142,7 +157,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's new in v0.2.4–v0.2.19 (1-Click Launcher & Desktop Icon, 80-Col Interactive Setup, 8 GB Desktop OOM Fix, Concurrent Safety, Demand-Paged KV, Offline WebUI)</summary>
+<summary>What's new in v0.2.4–v0.2.20 (Universal Engram Size+Storage Switch, TUI Polish, Mistral 5 Nano Core Tokenizer, 1-Click Launcher & Offline WebUI)</summary>
+
+- **`v0.2.20` Universal Engram Switch, TUI Polish & Core Mistral 5 Support:** Adds the **Universal Engram Size (`none` | `compact` | `full`) + Storage (`ram` pinned host memory vs `nvme` SSD mmap)** switch uniformly across `invram-run setup`, `invram-run serve`, and `invram-run launch` (`0 MiB` GPU VRAM), adds optional Coding Engram bridge support for Dense `Qwen4-27B`, promotes `mistral-common>=1.5.0` to core dependencies with fail-fast `tekken.json` validation, improves Volta/Turing prefill throughput and 24 GB desktop headroom for `Mistral 5 Nano`, and adds 5-step TUI dots (`● ○ ○ ○ ○`), GPU-chip fit badges (`[Fits your 4060]`), a direct `[c]` Quick-Start hotkey, and a Rich boot spinner on `serve`.
 
 - **`v0.2.19` First-Class Install, Desktop Launcher & 80-Column TUI Overhaul:** Adds `invram-run launch` + cross-platform Desktop Icon / App Launcher (Linux `.desktop` + SVG icon, Windows `.lnk`/`.bat`, macOS `InVRAM.app`), replaces clipped model lists with an 80-column-verified interactive selector + live word-wrapped model details card, adds 1-keypress **Quick Start with Recommended Defaults** + plain-English Customize prompts, bundles missing tokenizer/grammar runtime dependencies, and hardens 8 GB desktop GPU memory headroom.
 
@@ -188,7 +205,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 
 ## Package Layout (`Non-Converting Free Local / Commercial Binary`)
 
-- **Readable Python files:** `invram_run/cli.py`, `invram_run/launcher.py`, `invram_run/setup_wizard.py`, `invram_run/tui.py`, `invram_run/webui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, Desktop Launcher, offline Web Dashboard, HTTP/SSE server, and confirm zero telemetry yourself.
+- **Readable Python files:** `invram_run/cli.py`, `invram_run/catalog.py`, `invram_run/launcher.py`, `invram_run/setup_wizard.py`, `invram_run/tui.py`, `invram_run/webui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, Desktop Launcher, offline Web Dashboard, HTTP/SSE server, and confirm zero telemetry yourself.
 - **Compiled GPU engine:** `invram_run/_engine/` bundles precompiled native `.so` extensions (`manylinux_2_28_x86_64`, Python `3.10–3.13`) for NVIDIA `sm_61`–`sm_120`.
 
 ## Agent-Guided Setup
