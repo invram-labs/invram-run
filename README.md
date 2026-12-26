@@ -1,4 +1,4 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.20`)
+# `invram-run` — Single-GPU Local Runner (`v0.2.21`)
 
 License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
 
@@ -157,7 +157,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claud
 </details>
 
 <details>
-<summary>What's new in v0.2.4–v0.2.20 (Universal Engram Size+Storage Switch, TUI Polish, Mistral 5 Nano Core Tokenizer, 1-Click Launcher & Offline WebUI)</summary>
+<summary>What's new in v0.2.4–v0.2.21 (Transformers 5.27+ Long-Prompt Fix, Universal Engram Switch, TUI Polish, Mistral 5 Nano Core Tokenizer & Offline WebUI)</summary>
+
+- **`v0.2.21` `transformers>=5.27` Long-Prompt Reliability Fix:** Fixes a chunked-prefill attention-mask compatibility issue on `transformers 5.27.1+` affecting prompts longer than 128 tokens across sparse long-context models (`Qwen4-27B`, `Qwen4-35B`, `Muse-Glimmer-1.5`).
 
 - **`v0.2.20` Universal Engram Switch, TUI Polish & Core Mistral 5 Support:** Adds the **Universal Engram Size (`none` | `compact` | `full`) + Storage (`ram` pinned host memory vs `nvme` SSD mmap)** switch uniformly across `invram-run setup`, `invram-run serve`, and `invram-run launch` (`0 MiB` GPU VRAM), adds optional Coding Engram bridge support for Dense `Qwen4-27B`, promotes `mistral-common>=1.5.0` to core dependencies with fail-fast `tekken.json` validation, improves Volta/Turing prefill throughput and 24 GB desktop headroom for `Mistral 5 Nano`, and adds 5-step TUI dots (`● ○ ○ ○ ○`), GPU-chip fit badges (`[Fits your 4060]`), a direct `[c]` Quick-Start hotkey, and a Rich boot spinner on `serve`.
 
