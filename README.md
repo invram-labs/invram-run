@@ -34,7 +34,8 @@
 ## 1. `<30s` Zero-Python Single-Command Quickstart (Linux x86-64)
 
 ```bash
-# 1. Extract the 2.8 MB native bundle (zero pip, zero conda, zero PyTorch)
+# 1. Download & extract the 2.8 MB native bundle (zero pip, zero conda, zero PyTorch)
+curl -LO https://github.com/invram-labs/invram-run/releases/download/v0.3.0/invram-run-v0.3.0-linux-x86_64.tar.gz
 tar -xzf invram-run-v0.3.0-linux-x86_64.tar.gz && cd linux-x86_64
 
 # 2. Download a model pack with zero Python (git lfs) — or use `hf download`
@@ -59,6 +60,7 @@ invram-run tokenize --tokenizer <tokenizer.json|tekken.json> --text <string>
 | :--- | :--- | :--- |
 | `--model <path>` | *(required)* | Model directory containing `*.g8d` + tokenizer, or direct `.g8d` file |
 | `--engram <bin>` | *(off)* | Optional `0.0 MiB`-GPU-VRAM Coding Engram `.bin` (auto-detects `_meta.json`) |
+| `--engram-mode <ram\|nvme>` | `ram` | Pin Coding Engram in host RAM (`ram`) or stream via zero-copy NVMe `mmap()` (`nvme`) for 8–16 GB RAM hosts |
 | `--host <ip>` / `--port <n>` | `127.0.0.1` / `8088` | Local OpenAI HTTP/SSE bind address (`/health`, `/v1/models`, `/v1/chat/completions`) |
 | `--model-name <name>` | auto | Model ID exposed on `/v1/models` |
 | `--max-seq-len <n>` | `4096` | Context window length (supports up to `1M` tiered sparse context) |

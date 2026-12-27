@@ -53,7 +53,8 @@ pipeline_tag: text-generation
 # 1. Download with zero Python (git lfs) — or use `hf download InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition`
 git lfs clone https://huggingface.co/InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition
 
-# 2. Extract the 2.8 MB native bundle & serve locally with OpenAI HTTP/SSE + 1.9 GB Polyglot Coding Engram
+# 2. Download & extract the 2.8 MB native bundle, then serve locally with OpenAI HTTP/SSE + 1.9 GB Polyglot Coding Engram
+curl -LO https://github.com/invram-labs/invram-run/releases/download/v0.3.0/invram-run-v0.3.0-linux-x86_64.tar.gz
 tar -xzf invram-run-v0.3.0-linux-x86_64.tar.gz && cd linux-x86_64
 ./invram-run serve --model ../Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition \
   --engram ../Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition/engram_coding_1.9g.bin \
