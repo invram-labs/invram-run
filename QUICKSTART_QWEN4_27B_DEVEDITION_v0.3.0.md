@@ -43,7 +43,8 @@ pipeline_tag: text-generation
 > **Artifact Integrity (`SHA-256`):**
 > - `Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition.g8d` (`13.951 GiB`): `a582eeaf7cfbdf68572a48da17ba50b07640770ea8bd33cf84c5422350a690e7`
 > - `engram_coding_1.9g.bin` (`1.898 GB`): `8f86fc949af7cef70d10bbed6b50c838233b6fe12e76cbf83afd7ab67a0cac94`
-> - `invram-run-v0.3.0-linux-x86_64.tar.gz` (`2.8 MB` / `2.69 MiB`): `ecaeecdc4e4070b8776a3b451c154efc18053dcc6af4f6f05e153a3eafa54148`
+> - `invram-run-v0.3.0-linux-x86_64.tar.gz` (`2.8 MB` / `2.69 MiB` — Linux Production): `ecaeecdc4e4070b8776a3b451c154efc18053dcc6af4f6f05e153a3eafa54148`
+> - `invram-run-v0.3.0-win64-x86_64.zip` (`3.5 MB` / `3.30 MiB` — Experimental, untested on live Windows GPU hardware): `3a3a5ea9822c89f1e6be2c4dd65aeda869a93624f1405f030bdc34ed13844e09`
 
 ---
 
@@ -61,7 +62,7 @@ tar -xzf invram-run-v0.3.0-linux-x86_64.tar.gz && cd linux-x86_64
   --host 127.0.0.1 --port 8088
 ```
 
-*(Omit `--engram` to run without the optional `1.898 GB` Polyglot Coding Engram. Use `./invram-run bench --model ../Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition --max-tokens 128` for instant throughput verification. Windows x86-64 native binary built & entering beta verification; macOS Metal & DGX Spark ARM64 next.)*
+*(Omit `--engram` to run without the optional `1.898 GB` Polyglot Coding Engram. Use `./invram-run bench --model ../Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition --max-tokens 128` for instant throughput verification. Linux x86-64 ships as Production; an **Experimental** Windows x86-64 zip (`invram-run-v0.3.0-win64-x86_64.zip` — cross-compiled `invram-run.exe` + `invram_engine.dll` + `10/10` AOT `.cubin`s, zero external runtime DLLs beyond Windows system + NVIDIA `nvcuda.dll`, **NOT YET TESTED on live Windows GPU hardware**) is also available on the `v0.3.0` release; macOS Metal & DGX Spark ARM64 next.)*
 
 - **Connect Coding Agents Immediately:** Native `/v1/chat/completions` (`tools=[]`, `tool_choice`, `max_completion_tokens`, SSE streaming) for **Claude Code, OpenCode, Cursor, Cline/Roo, Aider, Hermes, and Open WebUI**.
 - **Independently Audit Agent Hygiene (`Apache-2.0`):**

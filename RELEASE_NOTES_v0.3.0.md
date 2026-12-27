@@ -1,6 +1,6 @@
-# Release Notes — `invram-run` v0.3.0 (Zero-Python Native Engine — Linux x86-64)
+# Release Notes — `invram-run` v0.3.0 (Zero-Python Native Engine — Linux x86-64 & Experimental Win64)
 
-**Release Date:** `2026-12-26` · **Platform:** Linux x86-64 *(Windows x86-64 native binary built & entering beta verification; macOS Metal & DGX Spark ARM64 next)* · **License:** Non-Converting Free Local / Commercial Binary License (**Patent Pending**) · **Website:** [`https://invram.ai`](https://invram.ai)
+**Release Date:** `2026-12-26` · **Platforms:** **Linux x86-64** *(Production, live-verified on silicon)* + **Windows x86-64** *(`invram-run-v0.3.0-win64-x86_64.zip`, `3.5 MB` / `3.30 MiB` — **Experimental**: cross-compiled native C++17 `invram-run.exe` + `invram_engine.dll` + `10/10` AOT `.cubin`s, zero external runtime DLLs beyond Windows system + NVIDIA `nvcuda.dll` driver; **NOT YET TESTED on live Windows GPU hardware**; macOS Metal & DGX Spark ARM64 next)* · **License:** Non-Converting Free Local / Commercial Binary License (**Patent Pending**) · **Website:** [`https://invram.ai`](https://invram.ai)
 
 ---
 
@@ -34,18 +34,21 @@ Measured end-to-end with the pure native `invram-run v0.3.0` Linux x86-64 binary
 - **Wave 1 Flagship Drop (Today):** [`InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition`](https://huggingface.co/InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition) (`12 GB` GPU, `0` offload, `1.9 GB` Polyglot Coding Engram @ `0.0 MiB` GPU table VRAM).
 - **Drop-In Compatible (`100%` as-is):** `Qwen4-27B` Dense, `Mistral-5-Nano-95B-A7B` (`24 GB` & `32 GB`, Wave 2 release next), `Qwen4-35B-A3B` (`8 GB` & `12 GB`), and `DeepSeek-V4.1-Flash-1214` (`96 GB`).
 - **`Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M`:** Updated `v0.3.0` native pack coming next (prior pack remains runnable on `invram-run==0.2.21`).
-- **Platforms:** Linux x86-64 ships today. Windows x86-64 native binary built & entering beta verification; macOS Metal & DGX Spark ARM64 next.
+- **Platforms:** **Linux x86-64** ships as Production (live-verified on silicon). **Windows x86-64** (`invram-run-v0.3.0-win64-x86_64.zip`, `3.5 MB` / `3.30 MiB` / `3,455,819 B`) ships explicitly labeled **Experimental** (cross-compiled native C++17 `invram-run.exe` + `invram_engine.dll` + `10/10` AOT `.cubin`s, zero external runtime DLLs beyond Windows system + NVIDIA `nvcuda.dll` driver; **NOT YET TESTED on live Windows GPU hardware**, therefore omitted from the Verified Silicon table above). macOS Metal & DGX Spark ARM64 next.
 
 ---
 
-## Linux x86-64 Release Checksums (`SHA-256`)
+## Release Checksums (`SHA-256` — Unified `3/3` Linux x86-64 & Experimental Win64)
+
+Verify with `sha256sum -c SHA256SUMS.txt` (or `sha256sum --ignore-missing -c SHA256SUMS.txt` for single-platform downloads):
 
 ```text
 ecaeecdc4e4070b8776a3b451c154efc18053dcc6af4f6f05e153a3eafa54148  invram-run-v0.3.0-linux-x86_64.tar.gz
+3a3a5ea9822c89f1e6be2c4dd65aeda869a93624f1405f030bdc34ed13844e09  invram-run-v0.3.0-win64-x86_64.zip
 a3a6d8b7a732d63f48bbf71c0242fce13768da4959a2b335767df84600cea5c3  LICENSE
 ```
 
-*(Linux bundle manifest `SHA256SUMS.txt`: `f37bdba61ae9ba289430c8a589cf4df302a60ac5109fab7e0c01e2cf4ab5e284` · Inner binary hashes: `invram-run` (`276,784 B`) `058cf2fde3d09caa7ff72e7639980b5fec689519c04564dd0334a2eaacea9b8f` · `libinvram_engine.so` (`588,800 B`) `df5b49276481b7d4e52b51df80a939ee3b24466d11aae1c066d6d44f332a695d` · `invram_native_sm_86.cubin` (`865,248 B`) `7007ec44c114ad011f18959bcaccc3e8d132098e3cae3ee0fd2193339c341733` · Live RTX 3060 receipt `invram_native_v030_rtx3060_receipt.json`: `a8d76bcc9bd871d33f371184d80757fe49f34d809093c5cadb21d192838c1a4b`.)*
+*(Unified `3/3` release manifest `SHA256SUMS.txt`: `f61909593ed46140eb9bdad9a09dfbdc96189900821f03ac474bc32a5c877bdb` · Linux inner binaries: `invram-run` (`276,784 B`) `058cf2fde3d09caa7ff72e7639980b5fec689519c04564dd0334a2eaacea9b8f` · `libinvram_engine.so` (`588,800 B`) `df5b49276481b7d4e52b51df80a939ee3b24466d11aae1c066d6d44f332a695d` · Experimental Win64 inner binaries: `invram-run.exe` (`1,354,308 B`) `65f6fe30bef7e60318ba59a19bedf72dfb58b7d34c154b83883c418e68f0ad78` · `invram_engine.dll` (`1,532,363 B`) `a3dfb03d53f5999afec28efb57f7685980792413f6df6f653546c81e137cd94b` · Shared `invram_native_sm_86.cubin` (`865,248 B`) `7007ec44c114ad011f18959bcaccc3e8d132098e3cae3ee0fd2193339c341733` · Live Linux RTX 3060 receipt `invram_native_v030_rtx3060_receipt.json`: `a8d76bcc9bd871d33f371184d80757fe49f34d809093c5cadb21d192838c1a4b`.)*
 
 ---
 

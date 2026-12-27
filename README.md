@@ -1,7 +1,7 @@
-# `invram-run` v0.3.0 — Zero-Python Native GPU Inference Runner (Linux x86-64)
+# `invram-run` v0.3.0 — Zero-Python Native GPU Inference Runner (Linux x86-64 & Experimental Win64)
 
 [![Website: invram.ai](https://img.shields.io/badge/Website-invram.ai-10B981)](https://invram.ai)
-[![Release: invram-run v0.3.0 Linux x86-64 (Patent Pending)](https://img.shields.io/badge/Release-invram--run%20v0.3.0%20Linux%20x86--64%20%7C%20Patent%20Pending-38BDF8)](https://invram.ai)
+[![Release: invram-run v0.3.0 Linux + Exp Win64 (Patent Pending)](https://img.shields.io/badge/Release-invram--run%20v0.3.0%20Linux%20%2B%20Exp%20Win64%20%7C%20Patent%20Pending-38BDF8)](https://invram.ai)
 [![Runtime: Zero Python · Native C++17/CUDA](https://img.shields.io/badge/Runtime-Zero%20Python%20%7C%20Native%20C%2B%2B17%2FCUDA-8B5CF6)](https://invram.ai)
 [![Benchmark: agent-smoke-100 (Apache-2.0)](https://img.shields.io/badge/Benchmark-agent--smoke--100%20%7C%20Apache--2.0-brightgreen)](https://github.com/invram-labs/agent-smoke-100)
 
@@ -15,9 +15,9 @@
 
 **Zero Python. Zero PyTorch. Zero `transformers`. Zero virtual environments.**
 
-`invram-run v0.3.0` (Linux x86-64) is a **pure native C++17 + ahead-of-time CUDA single-binary runner** (`845 KiB` / `865,584 B` stripped executable + shared GPU engine, paired with a `9.61 MB` / `9.16 MiB` / `9,607,432 B` precompiled `10/10` AOT GPU kernel bundle covering Pascal through Blackwell & DGX Spark / GB10 — compressed to a **`2.8 MB`** / `2.69 MiB` / `2,823,117 B` download). Drop it onto any Linux x86-64 NVIDIA workstation or server with a standard GPU driver (`libcuda.so.1` — no CUDA Toolkit install required), point it at a `.g8d` model pack, and serve an OpenAI-compatible HTTP/SSE endpoint in seconds.
+`invram-run v0.3.0` (Linux x86-64 Production) is a **pure native C++17 + ahead-of-time CUDA single-binary runner** (`845 KiB` / `865,584 B` stripped executable + shared GPU engine, paired with a `9.61 MB` / `9.16 MiB` / `9,607,432 B` precompiled `10/10` AOT GPU kernel bundle covering Pascal through Blackwell & DGX Spark / GB10 — compressed to a **`2.8 MB`** / `2.69 MiB` / `2,823,117 B` download). Drop it onto any Linux x86-64 NVIDIA workstation or server with a standard GPU driver (`libcuda.so.1` — no CUDA Toolkit install required), point it at a `.g8d` model pack, and serve an OpenAI-compatible HTTP/SSE endpoint in seconds.
 
-*(Platform status: Linux x86-64 ships today. Windows x86-64 native binary built & entering beta verification; macOS Metal & DGX Spark ARM64 next.)*
+*(Platform status: **Linux x86-64** ships as Production, live-verified on silicon. **Windows x86-64** (`invram-run-v0.3.0-win64-x86_64.zip`, `3.5 MB` / `3.30 MiB` / `3,455,819 B`) ships alongside it explicitly labeled **Experimental** — cross-compiled native C++17 `invram-run.exe` + `invram_engine.dll` + `10/10` AOT `.cubin`s, zero external runtime DLLs beyond Windows system libraries + NVIDIA `nvcuda.dll` driver; **NOT YET TESTED on live Windows GPU hardware**. macOS Metal & DGX Spark ARM64 next.)*
 
 | Capability | Legacy Python/PyTorch Stack (`v0.2.x`) | **`invram-run v0.3.0` (Pure Native Linux x86-64)** |
 | :--- | :---: | :---: |
@@ -45,6 +45,18 @@ git lfs clone https://huggingface.co/InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder
 ./invram-run serve --model ./Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition \
   --engram ./Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition/engram_coding_1.9g.bin \
   --host 127.0.0.1 --port 8088
+```
+
+### Windows x86-64 (Experimental — PowerShell)
+
+> **Experimental — untested on live Windows GPU hardware:** Cross-compiled native C++17 `invram-run.exe` + `invram_engine.dll` + `10/10` AOT `.cubin`s (zero external runtime DLLs beyond Windows system libraries + NVIDIA `nvcuda.dll` driver).
+
+```powershell
+curl.exe -LO https://github.com/invram-labs/invram-run/releases/download/v0.3.0/invram-run-v0.3.0-win64-x86_64.zip
+Expand-Archive invram-run-v0.3.0-win64-x86_64.zip -DestinationPath .
+cd win64-x86_64
+git lfs clone https://huggingface.co/InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition
+.\invram-run.exe serve --model .\Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition --engram .\Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition\engram_coding_1.9g.bin --host 127.0.0.1 --port 8088
 ```
 
 ### CLI Reference
@@ -124,19 +136,22 @@ No runtime kernel compilation and no CUDA Toolkit installation required — only
 
 ---
 
-## 5. Release Bundle Integrity (`SHA-256` — Linux x86-64)
+## 5. Release Bundle Integrity (`SHA-256` — Linux x86-64 & Experimental Windows x86-64)
 
-Verify downloaded release binaries with `sha256sum -c SHA256SUMS.txt`:
+Verify downloaded release binaries with `sha256sum -c SHA256SUMS.txt` (or `sha256sum --ignore-missing -c SHA256SUMS.txt` when downloading a single platform bundle):
 
 | Artifact | Size | SHA-256 |
 | :--- | :---: | :--- |
-| `invram-run-v0.3.0-linux-x86_64.tar.gz` | `2.8 MB` (`2.69 MiB`, `2,823,117 B`) | `ecaeecdc4e4070b8776a3b451c154efc18053dcc6af4f6f05e153a3eafa54148` |
-| `SHA256SUMS.txt` *(Linux release manifest)* | `178 B` | `f37bdba61ae9ba289430c8a589cf4df302a60ac5109fab7e0c01e2cf4ab5e284` |
-| `invram-run` *(inside tarball)* | `270 KiB` (`276,784 B`) | `058cf2fde3d09caa7ff72e7639980b5fec689519c04564dd0334a2eaacea9b8f` |
-| `libinvram_engine.so` *(inside tarball)* | `575 KiB` (`588,800 B`) | `df5b49276481b7d4e52b51df80a939ee3b24466d11aae1c066d6d44f332a695d` |
-| `invram_native_sm_86.cubin` *(1 of `10/10` AOT `.cubin`s; total `9.61 MB` / `9.16 MiB` / `9,607,432 B`)* | `845 KiB` (`865,248 B`) | `7007ec44c114ad011f18959bcaccc3e8d132098e3cae3ee0fd2193339c341733` |
+| `invram-run-v0.3.0-linux-x86_64.tar.gz` *(Linux Production)* | `2.8 MB` (`2.69 MiB`, `2,823,117 B`) | `ecaeecdc4e4070b8776a3b451c154efc18053dcc6af4f6f05e153a3eafa54148` |
+| `invram-run-v0.3.0-win64-x86_64.zip` *(Experimental — untested on live Windows GPU hardware)* | `3.5 MB` (`3.30 MiB`, `3,455,819 B`) | `3a3a5ea9822c89f1e6be2c4dd65aeda869a93624f1405f030bdc34ed13844e09` |
+| `SHA256SUMS.txt` *(unified `3/3` release manifest)* | `279 B` | `f61909593ed46140eb9bdad9a09dfbdc96189900821f03ac474bc32a5c877bdb` |
+| `invram-run` *(inside Linux tarball)* | `270 KiB` (`276,784 B`) | `058cf2fde3d09caa7ff72e7639980b5fec689519c04564dd0334a2eaacea9b8f` |
+| `libinvram_engine.so` *(inside Linux tarball)* | `575 KiB` (`588,800 B`) | `df5b49276481b7d4e52b51df80a939ee3b24466d11aae1c066d6d44f332a695d` |
+| `invram-run.exe` *(inside Experimental Win64 zip)* | `1.29 MiB` (`1,354,308 B`) | `65f6fe30bef7e60318ba59a19bedf72dfb58b7d34c154b83883c418e68f0ad78` |
+| `invram_engine.dll` *(inside Experimental Win64 zip)* | `1.46 MiB` (`1,532,363 B`) | `a3dfb03d53f5999afec28efb57f7685980792413f6df6f653546c81e137cd94b` |
+| `invram_native_sm_86.cubin` *(1 of `10/10` AOT `.cubin`s; byte-identical across Linux & Win64; total `9.61 MB` / `9.16 MiB` / `9,607,432 B`)* | `845 KiB` (`865,248 B`) | `7007ec44c114ad011f18959bcaccc3e8d132098e3cae3ee0fd2193339c341733` |
 | `LICENSE` | `3.2 KiB` (`3,286 B`) | `a3a6d8b7a732d63f48bbf71c0242fce13768da4959a2b335767df84600cea5c3` |
-| `invram_native_v030_rtx3060_receipt.json` *(archived RTX 3060 receipt)* | `9,700 B` | `a8d76bcc9bd871d33f371184d80757fe49f34d809093c5cadb21d192838c1a4b` |
+| `invram_native_v030_rtx3060_receipt.json` *(archived live Linux RTX 3060 receipt)* | `9,700 B` | `a8d76bcc9bd871d33f371184d80757fe49f34d809093c5cadb21d192838c1a4b` |
 
 ---
 
