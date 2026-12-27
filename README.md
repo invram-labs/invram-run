@@ -1,219 +1,145 @@
-# `invram-run` — Single-GPU Local Runner (`v0.2.21`)
+# `invram-run` v0.3.0 — Zero-Python Native GPU Inference Runner (Linux x86-64)
 
-License: **Non-Converting Free Local / Commercial Binary License** (free for local, personal, research, and internal single-GPU use; **Patent Pending** — see [LICENSE](LICENSE); commercial hosting & enterprise licensing: `enterprise@invram.ai` · [https://invram.ai](https://invram.ai)).
+[![Website: invram.ai](https://img.shields.io/badge/Website-invram.ai-10B981)](https://invram.ai)
+[![Release: invram-run v0.3.0 Linux x86-64 (Patent Pending)](https://img.shields.io/badge/Release-invram--run%20v0.3.0%20Linux%20x86--64%20%7C%20Patent%20Pending-38BDF8)](https://invram.ai)
+[![Runtime: Zero Python · Native C++17/CUDA](https://img.shields.io/badge/Runtime-Zero%20Python%20%7C%20Native%20C%2B%2B17%2FCUDA-8B5CF6)](https://invram.ai)
+[![Benchmark: agent-smoke-100 (Apache-2.0)](https://img.shields.io/badge/Benchmark-agent--smoke--100%20%7C%20Apache--2.0-brightgreen)](https://github.com/invram-labs/agent-smoke-100)
 
-Run frontier Dense and MoE models 100% in VRAM on a single NVIDIA GPU (**Pascal `sm_61` through Blackwell `sm_120`**, Python `3.10–3.13`) — from `Qwen4-27B-Dense` (Dense 27B + 1M context + MTP + optional `0 MiB`-VRAM Coding Engram), `Muse-Glimmer-1.5-30B` (Dense 30B + 1M context + on-demand Image & Video vision), `Qwen4-35B-A3B` (`8–12 GB`), and `Mistral 5 Nano` (`95B-A7B` + on-demand Vision on `1× 24 GB`) up to **`DeepSeek-V4.1-Flash-1214` (`748B`) + full `1M` context + `3× MTP` on one `96 GB` GPU**, with zero CPU MoE offloading and no account or license key required.
+> **Enterprise / Production Multi-GPU Fleet (`Crusher Pro™`)?**
+> Need `3×–10×` smaller multi-GPU footprints (`vLLM` `TP/EP/PP`), **`Sculpted Guardrails`**, or air-gapped zero-retention compression with signed **Ed25519 Purge Attestation**?
+> **→ [`https://invram.ai`](https://invram.ai) · [`enterprise@invram.ai`](mailto:enterprise@invram.ai)**
 
-## Supported Single-GPU Releases
+---
 
-| Model Pack | GPU VRAM | Target Hardware | Highlights |
-| :--- | :---: | :--- | :--- |
-| **[`InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M)** | **`11.15–11.35 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `27B` + `1M` context + embedded lossless MTP (`13.91 GiB` single file, `0 MB` RAM overhead) · `100%` HumanEval-32 · `45/50` strict (`48/50` recount) AgentSmoke-50 · `16/16` real-world debug |
-| **[`InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M)** | **`9.17–11.30 GiB`** | `12 GB+` GPUs (`RTX 3060 / 4070 / 4090 / 5090`) | Dense `30B` + `1M` context (`FP4` KV) + `DFlash-2` + optional `0 MiB`-idle Image & Video vision · `34–49.9 tok/s` on RTX 3060 `12GB` |
-| **[`InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB`](https://huggingface.co/InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB)** | **`91.5–94.0 GiB`** | `1× 96 GB` GPU (`RTX PRO 6000`) | All `552B` MoE experts + `3× MTP` + **FULL `1M` context (`895 MiB` FP4 KV)** · `84–99.3 tok/s` (`96.3 tok/s` live clip) · `85.98%` HumanEval |
-| **[`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M)** (`v1.1.5`) | **`10.76 GiB`** | `12–16 GB` GPUs (`RTX 3060 / 4070 / V100 / P40`) | `50/50` strict `AgentSmoke-50` · `58.1%` GPQA-Diamond · **FULL `1M` context in `12 GB` VRAM** (`41.6–93.3 tok/s` on RTX 3060) |
-| **[`InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M`](https://huggingface.co/InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M)** | **`7.98 GiB`** | `12 GB` GPUs (`~4 GiB` headroom) / `8 GB` headless | `9.26 GB` single file, `0 MB` Engram, `1M` context via tiered host CPU RAM KV · **`108.4 tok/s`** JSON / `96.2 tok/s` Code (`RTX 3060`) |
+## Why `invram-run` v0.3.0?
 
-## Quickstart (`<60s`)
+**Zero Python. Zero PyTorch. Zero `transformers`. Zero virtual environments.**
 
-**Fastest install (recommended — avoids silent 60s `pip` wheel unpack delays):**
+`invram-run v0.3.0` (Linux x86-64) is a **pure native C++17 + ahead-of-time CUDA single-binary runner** (`845 KiB` / `865,584 B` stripped executable + shared GPU engine, paired with a `9.61 MB` / `9.16 MiB` / `9,607,432 B` precompiled `10/10` AOT GPU kernel bundle covering Pascal through Blackwell & DGX Spark / GB10 — compressed to a **`2.8 MB`** / `2.69 MiB` / `2,823,117 B` download). Drop it onto any Linux x86-64 NVIDIA workstation or server with a standard GPU driver (`libcuda.so.1` — no CUDA Toolkit install required), point it at a `.g8d` model pack, and serve an OpenAI-compatible HTTP/SSE endpoint in seconds.
+
+*(Platform status: Linux x86-64 ships today. Windows x86-64 native binary built & entering beta verification; macOS Metal & DGX Spark ARM64 next.)*
+
+| Capability | Legacy Python/PyTorch Stack (`v0.2.x`) | **`invram-run v0.3.0` (Pure Native Linux x86-64)** |
+| :--- | :---: | :---: |
+| **Python / PyTorch / `transformers` Required** | Yes (`~3–6 GB` venv + wheel stack) | **Zero** (`libc` + `libstdc++` + NVIDIA driver only) |
+| **Executable + Engine Binary Size** | `~80 MB` wheel + `~4 GB` runtime deps | **`845 KiB`** (`invram-run` `270 KiB` + `libinvram_engine.so` `575 KiB`) + `9.61 MB` (`9.16 MiB`) AOT kernels (`2.8 MB` / `2.69 MiB` `.tar.gz`) |
+| **Decode Graph Execution** | Multi-hop Python dispatch | **`1` monolithic CUDAGraph launch / step** |
+| **Streaming UTF-8 Decoder (`2,000` tokens)** | Millisecond Python loop | **`0.064 ms` (`64 µs`)** `O(1)` native C++17 streaming |
+| **Tokenizer (`248K` BPE & Mistral `tekken.json`)** | Python `transformers` / `mistral-common` | **100% native C++17** (`383 ms` load, bit-exact parity) |
+| **Supported NVIDIA GPU Architectures** | PyTorch-version gated | **`10/10` Precompiled AOT (`sm_61` Pascal → `sm_121` DGX Spark / GB10)** |
+| **Optional Coding Engram (`0.0 MiB` GPU Table)** | Python bridge | **Native zero-copy `mmap()`** (host RAM or NVMe) |
+
+---
+
+## 1. `<30s` Zero-Python Single-Command Quickstart (Linux x86-64)
+
 ```bash
-uv pip install -U invram-run && invram-run setup
+# 1. Extract the 2.8 MB native bundle (zero pip, zero conda, zero PyTorch)
+tar -xzf invram-run-v0.3.0-linux-x86_64.tar.gz && cd linux-x86_64
+
+# 2. Download a model pack with zero Python (git lfs) — or use `hf download`
+git lfs clone https://huggingface.co/InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition
+
+# 3. Serve locally on a single 12 GB GPU with 0.0 MiB GPU table VRAM for the 1.9 GB Coding Engram
+./invram-run serve --model ./Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition \
+  --engram ./Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition/engram_coding_1.9g.bin \
+  --host 127.0.0.1 --port 8088
 ```
 
-**Standard `pip` fallback:**
-```bash
-pip install -U invram-run && invram-run setup
+### CLI Reference
+
+```text
+invram-run --version
+invram-run serve --model <dir|file.g8d> [options]
+invram-run bench --model <dir|file.g8d> [options]
+invram-run tokenize --tokenizer <tokenizer.json|tekken.json> --text <string>
 ```
 
-`invram-run` bundles `hf-xet`, `huggingface-hub`, `pillow`, and `mistral-common` automatically (no extra install required). `invram-run setup` opens a clean 80-column-friendly 5-step interactive wizard (`● ○ ○ ○ ○`) that detects your GPU/RAM/disk, tags compatible packs with your GPU chip (`[Fits your 4060]`), previews live model details as you arrow up/down, offers a **1-keypress Quick Start** (or `[c]` to customize **Universal Engram Size** `None / Compact / Full` and **Storage** `RAM pinned / NVMe SSD mmap`), creates a **Desktop Icon / App Launcher** (Linux/Windows/macOS), and saves your profile so you never have to memorize CLI flags:
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--model <path>` | *(required)* | Model directory containing `*.g8d` + tokenizer, or direct `.g8d` file |
+| `--engram <bin>` | *(off)* | Optional `0.0 MiB`-GPU-VRAM Coding Engram `.bin` (auto-detects `_meta.json`) |
+| `--host <ip>` / `--port <n>` | `127.0.0.1` / `8088` | Local OpenAI HTTP/SSE bind address (`/health`, `/v1/models`, `/v1/chat/completions`) |
+| `--model-name <name>` | auto | Model ID exposed on `/v1/models` |
+| `--max-seq-len <n>` | `4096` | Context window length (supports up to `1M` tiered sparse context) |
+| `--device <id>` | `0` | NVIDIA CUDA device ordinal |
+| `--mtp` / `--no-mtp` | ON (`--mtp-k 4`) | Toggle embedded lossless speculative decoding |
+| `--mtp-vocab-limit <n>` | `65536` | Draft-head vocabulary cap (`65536` default or `32768` fast-draft mode; `100%` token-identical) |
+| `--no-think` | OFF | Disable default reasoning prefill block |
+| `--no-cuda-graph` | OFF | Disable monolithic CUDAGraph capture (debugging fallback) |
 
-```bash
-# Launch your saved model and open the offline Web Dashboard in 1 command (or double-click the InVRAM Desktop Icon):
-invram-run launch
-```
-
-### 2-Command Direct Serve Quickstarts (`v0.2.20`)
-
-**A. `Qwen4-27B` (`12 GB` GPU · `1M` Context + Optional `1.9 GB` Coding Engram at `0 MiB` GPU VRAM):**
-```bash
-hf download InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M --local-dir ./qwen4-27b-12gb-1m
-invram-run serve --model ./qwen4-27b-12gb-1m --engram ram --engram-size auto --port 8088 --open
-```
-
-**B. `Mistral 5 Nano` (`95.2B-A7B` MoE + Vision · `1× 24 GB` GPU, `0.0 MiB` idle Vision):**
-```bash
-hf download InVRAM-Labs/Mistral-5-Nano-95B-A7B-Gauss8D-24GB --local-dir ./mistral5-nano-24gb
-invram-run serve --model ./mistral5-nano-24gb --port 8088 --open
-```
-
-> **Universal Engram Size + Storage Switch (`v0.2.20`):** Any Engram-capable pack supports `--engram-size {auto,none,compact,full}` paired with `--engram {auto,ram,nvme,none}` (`ram` pins the knowledge table in host RAM for fastest lookups; `nvme` streams via SSD mmap for minimal host RAM; `0 MiB` GPU VRAM in both modes). Running `invram-run serve --model <dir>` interactively in a terminal lets you pick both from clean 80-column cards.
-
-> **Pascal / Tesla P40 (`sm_61`) Note:** PyTorch `2.7+` dropped `sm_61`, so install PyTorch `2.6.0` (`cu124` or `cu121`) first:
-> `pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124 && pip install -U invram-run`
-
-### Direct Serve Examples
-
-**1. `DeepSeek-V4.1-Flash-1214` (`1× 96 GB` GPU · FULL `1M` Context + `3× MTP`):**
-```bash
-invram-run setup --model InVRAM-Labs/DeepSeek-V4.1-Flash-1214-MaxCrush-96GB
-# `v0.2.7+` defaults DeepSeek-V4.1 `setup`/`serve` to --max-seq-len 1048576 (1M) + --kv-cache fp4 (895 MiB):
-invram-run serve \
-  --model ./deepseek-v41-maxcrush-96gb \
-  --engram ram \
-  --port 8088
-```
-Verify `"max_seq_len": 1048576` and `"kv_cache_dtype": "fp4"` via `curl -sf http://127.0.0.1:8088/health` before benchmarking (pass `--max-seq-len 8192` if you prefer `93.15 GiB` VRAM instead of `94.02 GiB`).
-
-**2. `Qwen4-35B-A3B` (`12 GB` GPU · `1M` Context):**
-```bash
-hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-12GB-1M --local-dir ./qwen4-12gb-1m
-invram-run serve \
-  --model ./qwen4-12gb-1m \
-  --ram-budget auto \
-  --loop-escape rollback \
-  --park ram \
-  --port 8088
-```
-
-**3. `Qwen4-27B-Dense-Gauss8D-12GB-1M` (`11.28 GiB` @ `1M` ctx · Dense `27B` + MTP):**
-```bash
-hf download InVRAM-Labs/Qwen4-27B-Dense-Gauss8D-12GB-1M --local-dir ./qwen4-27b-12gb-1m
-invram-run serve --model ./qwen4-27b-12gb-1m --port 8088 --open
-```
-
-**4. `Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (`9.17–11.30 GiB` · Dense `30B` + Image/Video Vision):**
-```bash
-hf download InVRAM-Labs/Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M --local-dir ./muse-glimmer-12gb-1m
-invram-run serve --model ./muse-glimmer-12gb-1m --port 8088 --open
-```
-
-**5. `Qwen4-35B-A3B-Gauss8D-8GB-1M` (`7.98 GiB` weights · `108.4 tok/s` · `1M` ctx via host CPU RAM KV):**
-```bash
-hf download InVRAM-Labs/Qwen4-35B-A3B-Gauss8D-8GB-1M --local-dir ./qwen4-8gb-1m
-invram-run serve --model ./qwen4-8gb-1m/Qwen4-35B-A3B-8GB-v1.2.g8d --port 8088 --open
-```
-
-The server listens at `http://127.0.0.1:8088` and serves:
-- **100% Offline Local Web Dashboard** at `http://127.0.0.1:8088/` (pass `--open` to auto-launch in your browser; live VRAM, `tok/s`, KV cache MiB, prefix-hit, and speculative decode telemetry via `GET /v1/invram/stats`, streaming playground with JSON/Markdown export, GPU Park/Wake, and 1-click 7-client config snippets — zero CDNs, zero telemetry).
-- **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`) SSE APIs. Any non-empty API key works (e.g. `local-invram`).
-- **Self-Update Check:** Run `invram-run update --check` or `invram-run update` anytime to check/upgrade cleanly from PyPI.
-
-<details>
-<summary>Connect Hermes, Open WebUI, Cline / Roo Code, Aider, Cursor, Claude Code, or Python</summary>
-
-### Hermes Agent (Nous Research)
-Run `hermes model` → pick **Custom endpoint** → enter `http://127.0.0.1:8088/v1`, key `local-invram`, and the model ID shown by `GET /v1/models`.
-
-Or put this in `~/.hermes/config.yaml`:
-```yaml
-model:
-  default: "qwen4-12gb-1m"
-  provider: "local"
-  base_url: "http://127.0.0.1:8088/v1"
-
-providers:
-  local:
-    base_url: "http://127.0.0.1:8088/v1"
-    api_key: "local-invram"
-    transport: "chat_completions"
-```
-
-### Open WebUI / AnythingLLM / Local Chat UIs
-Add an **OpenAI-compatible connection**:
-- **URL:** `http://127.0.0.1:8088/v1`
-- **API Key:** `local-invram`
-- **Model:** auto-detected from `/v1/models`
-
-### Cline / Roo Code / Continue / Cursor / OpenCode
-Pick **OpenAI Compatible** in settings:
-- **Base URL:** `http://127.0.0.1:8088/v1`
-- **API Key:** `local-invram`
-- **Model ID:** listed at `/v1/models`
-
-### Aider
-```bash
-OPENAI_API_BASE=http://127.0.0.1:8088/v1 OPENAI_API_KEY=local-invram \
-  aider --model openai/qwen4-12gb-1m
-```
-
-### Python (`openai` SDK)
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8088/v1", api_key="local-invram")
-resp = client.chat.completions.create(
-    model="qwen4-12gb-1m",
-    messages=[{"role": "user", "content": "Write a Python LRU cache."}],
-)
-print(resp.choices[0].message.content)
-```
-
-### Claude Code (native Anthropic endpoint)
-```bash
-ANTHROPIC_BASE_URL=http://127.0.0.1:8088 ANTHROPIC_AUTH_TOKEN=local-invram claude
-```
-
-</details>
-
-<details>
-<summary>What's new in v0.2.4–v0.2.21 (Transformers 5.27+ Long-Prompt Fix, Universal Engram Switch, TUI Polish, Mistral 5 Nano Core Tokenizer & Offline WebUI)</summary>
-
-- **`v0.2.21` `transformers>=5.27` Long-Prompt Reliability Fix:** Fixes a chunked-prefill attention-mask compatibility issue on `transformers 5.27.1+` affecting prompts longer than 128 tokens across sparse long-context models (`Qwen4-27B`, `Qwen4-35B`, `Muse-Glimmer-1.5`).
-
-- **`v0.2.20` Universal Engram Switch, TUI Polish & Core Mistral 5 Support:** Adds the **Universal Engram Size (`none` | `compact` | `full`) + Storage (`ram` pinned host memory vs `nvme` SSD mmap)** switch uniformly across `invram-run setup`, `invram-run serve`, and `invram-run launch` (`0 MiB` GPU VRAM), adds optional Coding Engram bridge support for Dense `Qwen4-27B`, promotes `mistral-common>=1.5.0` to core dependencies with fail-fast `tekken.json` validation, improves Volta/Turing prefill throughput and 24 GB desktop headroom for `Mistral 5 Nano`, and adds 5-step TUI dots (`● ○ ○ ○ ○`), GPU-chip fit badges (`[Fits your 4060]`), a direct `[c]` Quick-Start hotkey, and a Rich boot spinner on `serve`.
-
-- **`v0.2.19` First-Class Install, Desktop Launcher & 80-Column TUI Overhaul:** Adds `invram-run launch` + cross-platform Desktop Icon / App Launcher (Linux `.desktop` + SVG icon, Windows `.lnk`/`.bat`, macOS `InVRAM.app`), replaces clipped model lists with an 80-column-verified interactive selector + live word-wrapped model details card, adds 1-keypress **Quick Start with Recommended Defaults** + plain-English Customize prompts, bundles missing tokenizer/grammar runtime dependencies, and hardens 8 GB desktop GPU memory headroom.
-
-- **`v0.2.17` Concurrent Request Safety & Endpoint Stability:** Serializes concurrent HTTP requests cleanly on single-slot local runtimes (zero KV/state corruption across simultaneous clients), guards `/health` & `/v1/invram/stats` when vision is inactive (`None`), and hardens non-streaming (`stream=false`) completions and eager fallback paths.
-- **`v0.2.16` Demand-Paged KV (`-1.32 GiB` Boot VRAM) & Coding-Agent Suffix Caching:** Grows KV cache pages on demand instead of pre-allocating full long-context slabs at startup (reclaiming up to `1.32 GiB` of boot VRAM for cleaner desktop headroom) and adds multi-turn coding-agent suffix caching for faster iterative edit/diff loops with zero logit bleed.
-- **`v0.2.15` Live Telemetry, Export & Diagnostics:** `GET /v1/invram/stats` and the offline Web Dashboard now display live prefix-cache hit tokens, active KV cache MiB, speculative decode multiplier, and client-side JSON/Markdown chat export; `invram-run inspect` surfaces advisory `config.json` parity checks; fixed DeepSeek-V4.1 interactive `serve` TTY picker.
-- **`v0.2.14` Built-in 100% Offline Local Web Dashboard & `invram-run update`:** `GET /` serves a zero-dependency local WebUI (`serve --open`) with strict zero-egress CSP, live VRAM/`tok/s`/context telemetry, streaming multimodal playground, GPU Park/Wake, and 1-click 7-client integration; added `invram-run update [--check] [--yes] [--json]`.
-- **`v0.2.12–v0.2.13` 7-Screen TUI Wizard, 5 Live Models & Prefill Hardening:** Bundled `hf-xet` downloads, added `Qwen4-27B-Dense-Gauss8D-12GB-1M` and `Muse-Glimmer-1.5-30B-Gauss8D-12GB-1M` (with on-demand `0 MiB`-idle Vision/Video), auto-healed Engram config mismatches, and hardened 4K/16K chunked prefill.
-- **`v0.2.7` Default `1M` (`1,048,576`) context for DeepSeek-V4.1:** `invram-run setup` and `invram-run serve` now automatically default `--max-seq-len 1048576` alongside `--kv-cache fp4` (`895 MiB` KV) whenever serving a DeepSeek-V4.1 pack (other models remain `8192`).
-- **`v0.2.6` Pascal (`sm_61` / Tesla P40) support:** Added `sm_61` compatibility alongside `sm_70–sm_120` (use `torch==2.6.0` `cu124`/`cu121` on Pascal since PyTorch `2.7+` dropped `sm_61`).
-- **`v0.2.5` 3-model hardware-aware `setup` wizard:** Automatically recommends `Qwen4-8GB-v1.2`, `Qwen4-12GB-1M`, or `DeepSeek-V4.1-Flash-1214-MaxCrush-96GB` based on detected VRAM and verifies `SHA256SUMS` + `SHA256SUMS.sig` (`Ed25519`).
-- **`v0.2.4` Full `1M` (`1,048,576`) context + `3× MTP` on 1× `96 GB` GPU:** Default `--kv-cache fp4` packs bit-exact DeepSeek-V4.1 MLA KV latents into `895 MiB` at `1M` context (`94.02 GiB` total VRAM, `84–99.3 tok/s`).
-- **`--park ram`:** Offloads Qwen4 weights into host RAM when idle (or via `POST /v1/invram/park`), dropping GPU VRAM from `10.88 → 0.874 GiB` and waking in `1.53 s`.
-- **`--loop-escape rollback`:** ON by default when thinking is enabled; breaks stalled `<think>` loops without turning thinking off.
-- **`--no-think`:** Turns thinking off by default (thinking is **ON** by default).
-- **`--prefill-keep 1.0` (default):** Exact full-MoE prefill; pass `--prefill-keep 0.40` for faster sparse prefill on Qwen4.
-- **Docker / WSL2:**
+- **Agent-Ready OpenAI API:** Full `/v1/chat/completions` support including `tools=[]`, `tool_choice`, `max_completion_tokens`, streaming SSE (`data: [DONE]`), and structured tool calls for **Claude Code, OpenCode, Cursor, Cline/Roo, Aider, Hermes, and Open WebUI**.
+- **Independently Audit Agent Hygiene (`Apache-2.0`):**
   ```bash
-  docker build -t invram-run:latest .
-  docker run --rm --gpus all -p 8088:8088 -v /path/to/models:/models invram-run:latest \
-      serve --model /models/qwen4-12gb-1m --loop-escape rollback --park ram --host 0.0.0.0 --port 8088
+  git clone https://github.com/invram-labs/agent-smoke-100
+  python3 agent-smoke-100/run_smoke100.py --backend openai --base-url http://127.0.0.1:8088/v1 --model qwen4-27b-native
   ```
 
-</details>
+---
 
-## Verified Live Silicon Receipts
+## 2. Live Consumer Silicon Verification (`RTX 3060 12 GB` & `RTX 4060 8 GB`)
 
-### `DeepSeek-V4.1-Flash-1214` Max Crush (`1× 96 GB` RTX PRO 6000 · `v0.2.4+`, `--kv-cache fp4`)
-- **Full `1M` Context (`1,048,576`) + `3× MTP` (`43` layers):** `94.02 GiB` VRAM (`895 MiB` FP4 KV) · `46.7 s` boot · **`84.0–96.3 tok/s`** (`108 ms` warm TTFT)
-- **`8K` Context + `3× MTP`:** `93.15 GiB` VRAM · **`81.6–99.3 tok/s`**
-- **0-shot Evals:** `85.98%` HumanEval · `81.67%` MBPP · `73.0%` MMLU-Pro · `87.0%` GSM8K · `59.0%` MATH-500 · `92.0%` AgentSmoke-50 recount (`50/50` loop-free) · `100%` 32K needle recall.
+All metrics below are **live measured** on real NVIDIA consumer hardware running the pure native `invram-run v0.3.0` Linux x86-64 binary (`2026-12-26`, zero Python, zero interpolation; receipt SHA-256 `a8d76bcc9bd871d33f371184d80757fe49f34d809093c5cadb21d192838c1a4b`):
 
-### `Qwen4-27B-Dense-12GB-1M` (`1× 12 GB` VRAM Budget · Single File `.g8d`, `0 MB` RAM Overhead)
-- **Quality:** `100.0%` (`32/32`) HumanEval-32 · `45/50` (`90.0%`) strict / `48/50` (`96.0%`) recount AgentSmoke-50 (`10/10` JSON tool-call, `10/10` stop hygiene, `10/10` multi-turn) · `32/40` (`80.0%`) GSM8K-40 · `12/12` (`100%`) NIAH (`8K/16K/32K`) · `16/16` real-world debug checks (`0` loops) · `6.239` WT2-8K PPL.
-- **Footprint & Throughput:** `11.28 GiB` alloc / `11.31 GiB` peak at full **`1M` (`1,048,576`) context** · `105.70 tok/s` Code / `87.24 tok/s` JSON / `76.13 tok/s` Prose (lossless MTP on RTX PRO 6000 inside `11.35 GiB` VRAM; consumer 12 GB cards scale with memory bandwidth).
+| Hardware & Model Pack | Cold Boot | GPU VRAM | `B=1` Decode (`tok/s`) | `MTP K=4` Decode (`tok/s`) | Verification |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`RTX 3060 12 GB` (`sm_86`)** · `Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition` (`64L`, `RAM` Engram) | **`11.78s`** `B=1` / **`12.65–12.70s`** `MTP` (`14.15–14.35s` HTTP) | **`11,855 / 12,288 MiB`** *(`11.577 GiB`, `0.000 GiB` UVA, `0.0 MiB` table)* | **`19.27`** | **`27.04`** *(`v=65536`, `+40.3%`, `25.86` HTTP)* · **`28.08`** *(`v=32768`, `+45.7%`, `25.74` HTTP)* | Hard 3-Gate **`3/3 PASS`** · `tools=[]` **PASS** (non-stream `3.457s` & SSE `3.018s`) |
+| **`RTX 3060 12 GB` (`sm_86`)** · `Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition` (`64L`, `NVMe` Engram) | **`11.63s`** `B=1` / **`12.22–12.25s`** `MTP` (`13.24–13.34s` HTTP) | **`11,855 / 12,288 MiB`** *(`11.577 GiB`, `0.000 GiB` UVA, `0.0 MiB` table)* | **`19.34`** | **`27.62`** *(`v=65536`, `+42.8%`, `25.81` HTTP)* · **`27.55`** *(`v=32768`, `+42.5%`, `26.14` HTTP)* | `1` monolithic CUDAGraph/step · `100%` token-identical across all 6 modes |
+| **`RTX 4060 8 GB` (`sm_89`)** · `Qwen4-27B` `16L` Resident Bandwidth Proof | `3.35s` | `3.88 GiB` *(`0` spill)* | **`53.2`** *(`98.2%` raw STREAM)* | — | `1` CUDAGraph/step · RAM/NVMe cos `0.999999` |
+| **`RTX 4060 8 GB` (`sm_89`)** · `Qwen4-27B` Full `64L` Auto-Spillover | `9.34s` | `5.99 GiB` VRAM + `5.32 GiB` host | Coherent E2E | — | Hard 3-Gate **`3/3 PASS`** |
+| **`RTX 4060 8 GB` (`sm_89`)** · `Mistral-5-Nano-24GB` (`tekken.json` `8`-step dispatch) | Native auto-dispatch | Resident `8`-step proof | **`130.6`** *(`8`-step CG)* | — *(0 MTP)* | Cosine `0.999998` · exact `top1` match |
 
-### `Muse-Glimmer-1.5-30B-12GB-1M` (`1× 12 GB` Physical RTX 3060, `115W` P2)
-- **Multimodal + Text:** `44.37–49.88 tok/s` Image Q&A (`0.69–0.75s` encode, `9.95 GiB` peak) · `23.11 tok/s` 10-frame Video Q&A (`0.0 MiB` idle vision VRAM) · `45.63 tok/s` Math / `33.97–39.04 tok/s` Code · `98.0%` GSM8K-50 · `90.0%` HumanEval-40 · `20/20` ToolCall-20 · `11.30 GiB` alloc at full `1M` context.
+*(Prior legacy `v0.2.21` Python bridge reference on `NVIDIA RTX PRO 6000 Blackwell`: `52.09 tok/s` on `Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition` NVMe MTP, `11.302 GiB` active / `11.508 GiB` peak VRAM. Native `v0.3.0` Blackwell receipts will be added once measured on live Blackwell silicon.)*
 
-### `Qwen4-35B-A3B` (`1× 12 GB` Physical RTX 3060)
-- **`8GB-v1.2` (`7.98 GiB` VRAM, `9.26 GB` single file, `0 MB` RAM overhead):** **`108.4 tok/s`** JSON · **`96.2 tok/s`** Code · `1,298.6 tok/s` prefill · `50/50` loop-free (`38/40` non-diff AgentSmoke).
-- **`12GB-1M` (`v1.1.5`, `10.76 GiB` boot):** **`50/50` strict `AgentSmoke-50`** · **`58.1%` GPQA-Diamond** · `9.52` WT2-8K PPL · sustained `512`-tok decode from `93.34 tok/s @ 8K` to **`41.61 tok/s @ ~1M (986K)`** (`11.51 GiB` VRAM, `4.03 GiB` steady RAM).
+---
 
-## Package Layout (`Non-Converting Free Local / Commercial Binary`)
+## 3. Supported GPU Architectures (`10/10` Precompiled AOT)
 
-- **Readable Python files:** `invram_run/cli.py`, `invram_run/catalog.py`, `invram_run/launcher.py`, `invram_run/setup_wizard.py`, `invram_run/tui.py`, `invram_run/webui.py`, `invram_run/server.py`, `invram_run/doctor.py`, and `invram_run/tool_parser.py` ship as plain `.py` source inside every wheel so you can read the CLI/TUI, Desktop Launcher, offline Web Dashboard, HTTP/SSE server, and confirm zero telemetry yourself.
-- **Compiled GPU engine:** `invram_run/_engine/` bundles precompiled native `.so` extensions (`manylinux_2_28_x86_64`, Python `3.10–3.13`) for NVIDIA `sm_61`–`sm_120`.
+No runtime kernel compilation and no CUDA Toolkit installation required — only a standard NVIDIA display/compute driver (`10/10` stripped precompiled AOT `.cubin` binaries):
 
-## Agent-Guided Setup
+| Generation | Compute Capability | Example GPUs | Status |
+| :--- | :---: | :--- | :---: |
+| **Pascal** | `sm_61` | GTX 1060 / 1070 / 1080 Ti / Tesla P40 | Precompiled AOT |
+| **Volta** | `sm_70` | Tesla V100 / Titan V | Precompiled AOT |
+| **Turing** | `sm_75` | RTX 2060 / 2080 Ti / T4 | Precompiled AOT |
+| **Ampere** | `sm_80`, `sm_86` | RTX 3060 / 3090 / A10 / A100 | Precompiled AOT *(Live-verified `sm_86`)* |
+| **Ada Lovelace** | `sm_89` | RTX 4060 / 4090 / L4 / L40S | Precompiled AOT *(Live-verified `sm_89`)* |
+| **Hopper** | `sm_90` | H100 / H200 | Precompiled AOT |
+| **Blackwell** | `sm_100`, `sm_120` | RTX 5090 / RTX PRO 6000 / B200 | Precompiled AOT |
+| **Blackwell GB10** | `sm_121` | NVIDIA DGX Spark / GB10 | Precompiled AOT |
 
-Paste into **Hermes, Claude Code, Cursor, Codex, or ChatGPT**:
+---
 
-> Follow the setup guide at `https://raw.githubusercontent.com/invram-labs/invram-run/main/AGENT_INSTALL.md` to install `invram-run` (`v0.2.17+`) and set up Qwen4-35B (8GB or 12GB-1M), Qwen4-27B-Dense (12GB-1M), Muse-Glimmer-1.5-30B (12GB-1M + Vision/Video), or DeepSeek-V4.1-Flash-1214 (96GB) on this machine. Ask me my preferred model and options before starting the server.
+## 4. Supported Single-GPU Model Families (Auto-Dispatched from `.g8d` Header)
 
-More detail: [AGENT_INSTALL.md](AGENT_INSTALL.md) · [GUIDE.md](GUIDE.md) · [SKILL.md](SKILL.md).
+`invram-run v0.3.0` inspects the `.g8d` header in `< 1 ms` and automatically configures the matching native execution path:
+
+- **`Qwen4-27B` Dense (`12 GB`, `1M` ctx):** Including [`InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition`](https://huggingface.co/InVRAM-Labs/Qwen4-27B-12GB-1M-Gauss8D-Coder-DevEdition) with embedded lossless MTP and optional `1.9 GB` Polyglot Coding Engram (`0.0 MiB` GPU table VRAM).
+- **`Mistral-5-Nano-95B-A7B` (`24 GB` & `32 GB`):** Native `tekken.json` tokenizer + Latent MoE single-GPU serving *(Wave 2 release coming next)*.
+- **`Qwen4-35B-A3B` (`8 GB` & `12 GB`, `1M` ctx):** Compact single-GPU MoE packs.
+- **`Muse-Glimmer-1.5-30B` (`12 GB`, `1M` ctx):** Updated `v0.3.0` native pack coming next.
+- **`DeepSeek-V4.1-Flash-1214` (`96 GB`, `1M` ctx):** Sharded single-GPU `748B` MoE pack.
+
+---
+
+## 5. Release Bundle Integrity (`SHA-256` — Linux x86-64)
+
+Verify downloaded release binaries with `sha256sum -c SHA256SUMS.txt`:
+
+| Artifact | Size | SHA-256 |
+| :--- | :---: | :--- |
+| `invram-run-v0.3.0-linux-x86_64.tar.gz` | `2.8 MB` (`2.69 MiB`, `2,823,117 B`) | `ecaeecdc4e4070b8776a3b451c154efc18053dcc6af4f6f05e153a3eafa54148` |
+| `SHA256SUMS.txt` *(Linux release manifest)* | `178 B` | `f37bdba61ae9ba289430c8a589cf4df302a60ac5109fab7e0c01e2cf4ab5e284` |
+| `invram-run` *(inside tarball)* | `270 KiB` (`276,784 B`) | `058cf2fde3d09caa7ff72e7639980b5fec689519c04564dd0334a2eaacea9b8f` |
+| `libinvram_engine.so` *(inside tarball)* | `575 KiB` (`588,800 B`) | `df5b49276481b7d4e52b51df80a939ee3b24466d11aae1c066d6d44f332a695d` |
+| `invram_native_sm_86.cubin` *(1 of `10/10` AOT `.cubin`s; total `9.61 MB` / `9.16 MiB` / `9,607,432 B`)* | `845 KiB` (`865,248 B`) | `7007ec44c114ad011f18959bcaccc3e8d132098e3cae3ee0fd2193339c341733` |
+| `LICENSE` | `3.2 KiB` (`3,286 B`) | `a3a6d8b7a732d63f48bbf71c0242fce13768da4959a2b335767df84600cea5c3` |
+| `invram_native_v030_rtx3060_receipt.json` *(archived RTX 3060 receipt)* | `9,700 B` | `a8d76bcc9bd871d33f371184d80757fe49f34d809093c5cadb21d192838c1a4b` |
+
+---
+
+## 6. Licensing & Legal Notice
+
+- **InVRAM `invram-run` v0.3.0 Native Binary, Engine Library & `.g8d` Format:** Governed by the **InVRAM Labs Non-Converting Free Local / Commercial Binary License** (see [`LICENSE`](./LICENSE) — **Patent Pending** on InVRAM's packed format and runtime; **NO Apache-2.0 or MIT patent grant**). Free forever for local, personal, academic/research, and internal single-GPU evaluation. Commercial hosted APIs, multi-GPU production serving, and custom enterprise **`Crusher Pro™`** compression require a commercial license via [`enterprise@invram.ai`](mailto:enterprise@invram.ai).
+- **Open Agent Benchmarks ([`invram-labs/agent-smoke-100`](https://github.com/invram-labs/agent-smoke-100) & [`agent-smoke-50`](https://github.com/invram-labs/agent-smoke-50)):** `Apache-2.0` (prompts & harness strictly).
+- **Website & Commercial Licensing:** [`https://invram.ai`](https://invram.ai) · [`enterprise@invram.ai`](mailto:enterprise@invram.ai)

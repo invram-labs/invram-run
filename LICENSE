@@ -3,13 +3,15 @@ InVRAM Labs Free Local / Commercial Binary License (Non-Converting)
 Copyright (c) 2026 InVRAM Labs / Christopher J. H. Christensen. All rights reserved.
 
 License Identifier: LicenseRef-InVRAM-Free-Local-Commercial-Binary
-Patent Notice: Patent Pending (no Apache/MIT patent grant).
+Patent Notice: Patent Pending (no Apache-2.0 or MIT patent grant).
 
 Notice
 
-This software ("Software"), including its compiled native GPU engine (.so/.pyd)
-and encrypted GPU kernel archives (.ecubin), is provided under this non-converting
-Free Local / Commercial Binary License.
+This software ("Software"), including the native executable binary (invram-run /
+invram-run.exe), the compiled native GPU inference engine library
+(libinvram_engine.so / invram_engine.dll), and the precompiled ahead-of-time
+GPU kernel archives (cubin/), is provided under this non-converting Free Local /
+Commercial Binary License.
 
 Terms and Conditions
 
@@ -23,37 +25,37 @@ Terms and Conditions
 2. Permitted Purposes
    "Permitted Purpose" means any local, personal, evaluation, educational,
    research, or internal commercial use of the Software as a single-GPU local
-   inference runner (including serving OpenAI/Anthropic-compatible endpoints on
-   hardware owned or controlled by you), OTHER THAN a Competing or Hosted Use.
+   inference runner (including serving local OpenAI-compatible HTTP/SSE
+   endpoints on hardware owned or controlled by you), OTHER THAN a Competing or
+   Hosted Use.
 
 3. Commercial Hosting & Competing Use Restrictions
    You may NOT use, redistribute, embed, or expose the Software to third parties
-   as a commercial hosted inference service, multi-tenant API, cloud platform,
-   OEM/device bundle, or competing commercial quantization/runtime product that
-   substitutes for Licensor's commercial products (InVRAM Pro / InVRAM Enterprise)
-   without a separate written commercial license from Licensor.
+   as a commercial hosted inference service, multi-tenant API, Model-as-a-Service
+   (MaaS), cloud platform, OEM/device bundle, or competing commercial
+   quantization/runtime product that substitutes for Licensor's commercial
+   products (Crusher Pro / commercial multi-GPU serving engine) without a
+   separate written commercial license from Licensor.
    Commercial licensing inquiries: enterprise@invram.ai (https://invram.ai)
 
 4. Patent Pending — No Express or Implied Patent Grant
-   Patent Pending (no Apache/MIT patent grant).
-   No Apache-2.0, MIT, or other open-source
-   patent grant is provided. Nothing in this License grants, by implication,
-   estoppel, or otherwise, any patent license or right to practice any patented
-   or patent-pending inventions of Licensor outside the unmodified execution of
-   official binary distributions of this Software strictly for Permitted Purposes.
+   Patent Pending (no Apache-2.0 or MIT patent grant).
+   No Apache-2.0, MIT, or other open-source patent grant is provided. Nothing in
+   this License grants, by implication, estoppel, or otherwise, any patent
+   license or right to practice any patented or patent-pending inventions of
+   Licensor outside the unmodified execution of official binary distributions of
+   this Software strictly for Permitted Purposes.
 
-5. Compiled GPU Engine Protection & Readable Control Plane
-   The top-level Python control plane (cli.py, server.py, doctor.py,
-   tool_parser.py) is shipped as readable source for local auditability and
-   zero-telemetry verification. You may NOT decompile, disassemble, decrypt,
-   extract, or reverse engineer the compiled native extensions (.so/.pyd) or
-   encrypted GPU kernel archives (.ecubin) distributed in binary wheels, except
-   to the extent expressly permitted by mandatory applicable law.
+5. Compiled Native Binary & GPU Kernel Protection
+   You may NOT decompile, disassemble, decrypt, extract, or reverse engineer the
+   native executable binary, compiled shared GPU inference library, or
+   precompiled GPU kernel binaries distributed in official release packages,
+   except to the extent expressly permitted by mandatory applicable law.
 
 6. Non-Converting License
-   This License is perpetual and NON-CONVERTING. This Software and its compiled
-   GPU engine do NOT automatically convert to Apache-2.0, MIT, or any other
-   open-source license at any future date.
+   This License is perpetual and NON-CONVERTING. This Software, its compiled
+   GPU inference engine, and its binary formats do NOT automatically convert to
+   Apache-2.0, MIT, or any other open-source license at any future date.
 
 7. Disclaimer of Warranty & Limitation of Liability
    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR

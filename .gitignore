@@ -1,9 +1,8 @@
 __pycache__/
 *.py[cod]
-*.so
-*.c
-*.egg-info/
-dist/
-build/
 .pytest_cache/
-invram_run/_engine/
+dist/
+dist_*/
+*.whl
+*.tar.gz
+*.egg-info/
